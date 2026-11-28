@@ -16,7 +16,9 @@ import {
   BillRowSchema,
   listBusinessSection,
   PreconsultationRowSchema,
+  PublicationRowSchema,
   RelatedBusinessRowSchema,
+  ResolutionRowSchema,
   StatusHistoryRowSchema,
   SubjectRowSchema,
 } from '@/services/parliament/business-relations.js';
@@ -104,7 +106,7 @@ const EnrichmentSchema = z.object({
 /** Read independently addressable business sections without implying relationship completeness. */
 export const getBusinessTool = tool('chparl_get_business', {
   description:
-    'Read a Swiss parliamentary business by canonical eight-digit businessId or exact published short number. Choose overview for metadata and available text sizes; texts for original published text, automatically outlined when several fields exceed the disclosure budget; or status_history, bills, related_business, preconsultations, or subjects for independently paged relationships. textFields selects complete original fields only in texts, even when large. Paging applies only to relationships. Use subjects to narrow chparl_search_transcripts: each debate subject carries its meeting date, council, and session, so pick the subjectId to search; source text and HTML remain unchanged.',
+    "Read a Swiss parliamentary business by canonical eight-digit businessId or exact published short number. Choose overview for metadata and available text sizes; texts for original published text, automatically outlined when several fields exceed the disclosure budget; or status_history, bills, related_business, preconsultations, subjects, resolutions, or publications for independently paged relationships. resolutions lists the recorded decisions of each council and committee on every bill, with Parliament's procedural notes, as published; publications lists the Federal Gazette and Official Compilation citations of drafts, opinions, and adopted texts, with referendum deadlines: each citation belongs to the requested language edition, and no text is returned. textFields selects complete original fields only in texts, even when large. Paging applies only to relationships. Use subjects to narrow chparl_search_transcripts: each debate subject carries its meeting date, council, and session, so pick the subjectId to search; source text and HTML remain unchanged.",
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
     businessId: BusinessIdentifierSchema.describe(
@@ -114,7 +116,7 @@ export const getBusinessTool = tool('chparl_get_business', {
       'Metadata and business-text variant: de (default), fr, or it.',
     ),
     section: BusinessSectionSchema.default('overview').describe(
-      'Readable section, default overview.',
+      'Readable section, default overview; every section but overview and texts is a paged relationship.',
     ),
     textFields: z
       .preprocess(
@@ -170,6 +172,18 @@ export const getBusinessTool = tool('chparl_get_business', {
       .optional()
       .describe(
         'Debate subjects with the date, council, and session of each meeting; pass a subjectId to chparl_search_transcripts.',
+      ),
+    resolutions: z
+      .array(ResolutionRowSchema)
+      .optional()
+      .describe(
+        "Council and committee decisions on every bill of the business, in date, billNumber, and resolutionNumber order; Parliament's notes and rows continuing the one before stay as published. billNumber matches the bills rows and a roll call's billNumber.",
+      ),
+    publications: z
+      .array(PublicationRowSchema)
+      .optional()
+      .describe(
+        'Federal Gazette and Official Compilation citations for every bill of the business, in publicationDate and billNumber order; each citation is valid only in its language edition, and Official Compilation coverage is partial.',
       ),
     provenance: ProvenanceSchema,
   }),
@@ -274,6 +288,8 @@ export const getBusinessTool = tool('chparl_get_business', {
         related_business: 'relatedBusiness',
         preconsultations: 'preconsultations',
         subjects: 'subjects',
+        resolutions: 'resolutions',
+        publications: 'publications',
       }[input.section];
       const notice = joinNotices(
         clampNotice(requestedLimit, paging.limit),

@@ -38,6 +38,17 @@ const RawSubjectExpansionSchema = z.object({
     .nullable(),
 });
 
+/**
+ * A resolution's one expanded Bill: `Resolution` has no business number of its own, so the bill names
+ * the business and bill a decision belongs to. A deferred link carries no Language, so it fails
+ * validation instead of passing as an unknown business.
+ */
+const RawBillExpansionSchema = z.object({
+  Language: RawLanguage,
+  BusinessNumber: RawId,
+  BillNumber: z.number().int(),
+});
+
 const RawSectionSchema = z.object({
   ID: z.guid().optional(),
   Language: RawLanguage,
@@ -74,6 +85,32 @@ const RawSectionSchema = z.object({
   SortOrder: RawInt32,
   PublishedNotes: RawText,
   Subjects: RawSubjectExpansionSchema.nullish(),
+  ResolutionNumber: RawInt32,
+  ResolutionDate: RawDate,
+  ResolutionId: RawInt32,
+  ResolutionText: RawText,
+  Council: RawInt32,
+  CouncilName: RawText,
+  CouncilAbbreviation: RawText,
+  Category: RawInt32,
+  CategoryName: RawText,
+  Committee: RawInt32,
+  CommitteeAbbreviation1: RawText,
+  CommitteeAbbreviation2: RawText,
+  Bills: RawBillExpansionSchema.optional(),
+  ReferenceType: RawInt32,
+  ReferenceTypeName: RawText,
+  ReferenceText: RawText,
+  PublicationType: RawInt32,
+  PublicationTypeName: RawText,
+  PublicationTypeAbbreviation: RawText,
+  PublicationYear: RawText,
+  PublicationVolume: RawText,
+  PublicationNumber: RawText,
+  PublicationText: RawText,
+  PublicationDate: RawDate,
+  ReferendumDeadline: RawDate,
+  IsOldPublicationFormat: z.boolean().nullish(),
 });
 
 /**
@@ -105,11 +142,98 @@ const BusinessSectionItemSchema = z.object({
   typeAbbreviation: z.string().optional().describe('Related business type abbreviation.'),
   priorityCode: z.string().optional().describe('Published relationship priority code.'),
   billId: z.string().optional().describe('Linked bill GUID.'),
+  resolutionNumber: z
+    .number()
+    .int()
+    .optional()
+    .describe('Published resolution number within its bill; bills decided together can share one.'),
+  resolutionDate: z.string().optional().describe('Published decision date.'),
+  resolutionTypeId: z
+    .string()
+    .optional()
+    .describe(
+      'Published code of the decision wording, shared by every row with that wording (36 is adoption in the final vote); not a row identifier, and absent on many rows.',
+    ),
+  resolutionText: z
+    .string()
+    .optional()
+    .describe('Published decision wording, in the metadata language.'),
+  categoryId: z
+    .string()
+    .optional()
+    .describe('Published resolution category code, such as 3 Normal or 8 Deskription.'),
+  categoryName: z.string().optional().describe('Published resolution category name.'),
+  referenceTypeId: z
+    .string()
+    .optional()
+    .describe(
+      'Published reference type code, such as 3 for the final-vote text or 5 for an Official Compilation entry.',
+    ),
+  referenceTypeName: z
+    .string()
+    .optional()
+    .describe('Published reference type name, in the metadata language.'),
+  referenceText: z.string().optional().describe('Published reference text, such as a draft title.'),
+  publicationTypeId: z
+    .string()
+    .optional()
+    .describe(
+      'Published publication code, such as 1 for the Federal Gazette or 2 for the Official Compilation.',
+    ),
+  publicationTypeName: z
+    .string()
+    .optional()
+    .describe('Published publication name, in the metadata language.'),
+  publicationTypeAbbreviation: z
+    .string()
+    .optional()
+    .describe('Published publication abbreviation, such as BBl in de and FF in fr and it.'),
+  publicationYear: z
+    .string()
+    .optional()
+    .describe('Published citation year; some older rows publish the string "null".'),
+  publicationVolume: z
+    .string()
+    .optional()
+    .describe('Published volume of an old-format citation, such as II.'),
+  publicationNumber: z
+    .string()
+    .optional()
+    .describe(
+      'Published citation page, which differs between language editions; some older rows publish the string "null".',
+    ),
+  publicationText: z.string().optional().describe('Published title of the cited draft or message.'),
+  publicationDate: z
+    .string()
+    .optional()
+    .describe(
+      'Published publication date; some older rows carry 1900-01-01, and an old-format citation can carry a date years after its citation year.',
+    ),
+  referendumDeadline: z
+    .string()
+    .optional()
+    .describe(
+      'Published referendum deadline; its absence does not show that no referendum applied.',
+    ),
+  isOldPublicationFormat: z
+    .boolean()
+    .optional()
+    .describe('Published flag for an old-format citation with a volume.'),
   committeeId: z.string().optional().describe('Published committee number.'),
   committeeName: z.string().optional().describe('Published committee name.'),
   committeeAbbreviation: z.string().optional().describe('Published Abbreviation value.'),
-  committeeAbbreviation1: z.string().optional().describe('Published Abbreviation1 value.'),
-  committeeAbbreviation2: z.string().optional().describe('Published Abbreviation2 value.'),
+  committeeAbbreviation1: z
+    .string()
+    .optional()
+    .describe(
+      'Published committee abbreviation, such as RK-N: Abbreviation1 on a preconsultations row, CommitteeAbbreviation1 on a resolutions row.',
+    ),
+  committeeAbbreviation2: z
+    .string()
+    .optional()
+    .describe(
+      'Published second committee abbreviation: Abbreviation2 on a preconsultations row, CommitteeAbbreviation2 on a resolutions row.',
+    ),
   preconsultationDate: z.string().optional().describe('Published preconsultation date.'),
   treatmentCategory: z.string().optional().describe('Published treatment category.'),
   subjectId: z.string().optional().describe('Exact Int64 debate-subject ID.'),
@@ -129,12 +253,22 @@ const BusinessSectionItemSchema = z.object({
     .describe(
       "Calendar day of the subject's debate meeting as YYYY-MM-DD, as on its transcript passages.",
     ),
+  councilId: z
+    .string()
+    .optional()
+    .describe(
+      "Published code of the deciding council: 1 Nationalrat, 2 Ständerat, 3 Vereinigte Bundesversammlung; absent on most committee decisions, on Parliament's notes, and on rows continuing the one before.",
+    ),
   councilName: z
     .string()
     .optional()
     .describe(
-      'Published name of the council that held the meeting, in the metadata language; chparl_search_transcripts council accepts the Nationalrat and Ständerat names.',
+      'Published council name, in the metadata language: the council that held the meeting on a subjects row, the deciding council on a resolutions row; chparl_search_transcripts council accepts the Nationalrat and Ständerat names.',
     ),
+  councilAbbreviation: z
+    .string()
+    .optional()
+    .describe('Published council abbreviation, which follows the metadata language.'),
   sessionId: z
     .string()
     .optional()
@@ -218,6 +352,50 @@ export const SubjectRowSchema = BusinessSectionItemSchema.pick({
   sessionName: true,
 }).describe('One debate-subject row with the date, council, and session of its meeting.');
 
+/** One `resolutions` row of chparl_get_business. */
+export const ResolutionRowSchema = BusinessSectionItemSchema.pick({
+  id: true,
+  modifiedAt: true,
+  billNumber: true,
+  billId: true,
+  resolutionNumber: true,
+  resolutionDate: true,
+  resolutionTypeId: true,
+  resolutionText: true,
+  categoryId: true,
+  categoryName: true,
+  committeeId: true,
+  committeeName: true,
+  committeeAbbreviation1: true,
+  committeeAbbreviation2: true,
+  councilId: true,
+  councilName: true,
+  councilAbbreviation: true,
+}).describe(
+  'One published decision row: a council or committee decision, a note by Parliament, or a row continuing the one before.',
+);
+
+/** One `publications` row of chparl_get_business. */
+export const PublicationRowSchema = BusinessSectionItemSchema.pick({
+  id: true,
+  modifiedAt: true,
+  billNumber: true,
+  billId: true,
+  referenceTypeId: true,
+  referenceTypeName: true,
+  referenceText: true,
+  publicationTypeId: true,
+  publicationTypeName: true,
+  publicationTypeAbbreviation: true,
+  publicationYear: true,
+  publicationVolume: true,
+  publicationNumber: true,
+  publicationText: true,
+  publicationDate: true,
+  referendumDeadline: true,
+  isOldPublicationFormat: true,
+}).describe('One published Federal Gazette or Official Compilation citation of a bill.');
+
 /** Relationship sections accepted by the direct paged reader. */
 export type BusinessRelationshipSection = Exclude<
   z.infer<typeof BusinessSectionSchema>,
@@ -226,6 +404,12 @@ export type BusinessRelationshipSection = Exclude<
 
 type Definition = {
   entity: ODataQuery['entity'];
+  /**
+   * Path to the business number the section filters on. Absent means a top-level `BusinessNumber`,
+   * selected beside Language; `Resolution` has none (selecting one is HTTP 400) and reaches it only
+   * through its one `Bills` navigation, which its own fields select.
+   */
+  businessNumberPath?: 'Bills/BusinessNumber';
   expand?: ODataQuery['expand'];
   fields: readonly string[];
   orderBy: ODataQuery['orderBy'];
@@ -324,11 +508,74 @@ const definitions: Record<BusinessRelationshipSection, Definition> = {
     ],
     orderBy: [{ field: 'IdSubject', direction: 'asc' }],
   },
+  resolutions: {
+    entity: 'Resolution',
+    businessNumberPath: 'Bills/BusinessNumber',
+    // One counted request reads the decisions on every bill of the business.
+    expand: ['Bills'],
+    fields: [
+      'ID',
+      'IdBill',
+      'ResolutionNumber',
+      'ResolutionDate',
+      'ResolutionId',
+      'ResolutionText',
+      'Council',
+      'CouncilName',
+      'CouncilAbbreviation',
+      'Category',
+      'CategoryName',
+      'Committee',
+      'CommitteeName',
+      'CommitteeAbbreviation1',
+      'CommitteeAbbreviation2',
+      'Modified',
+      'Bills/Language',
+      'Bills/BusinessNumber',
+      'Bills/BillNumber',
+    ],
+    // Bill before resolution number groups each day's rows by bill and keeps a continuation row
+    // next to the row it continues.
+    orderBy: [
+      { field: 'ResolutionDate', direction: 'asc' },
+      { field: 'Bills/BillNumber', direction: 'asc' },
+      { field: 'ResolutionNumber', direction: 'asc' },
+      { field: 'ID', direction: 'asc' },
+    ],
+  },
+  publications: {
+    entity: 'Objective',
+    fields: [
+      'ID',
+      'IdBill',
+      'BillNumber',
+      'ReferenceType',
+      'ReferenceTypeName',
+      'ReferenceText',
+      'PublicationType',
+      'PublicationTypeName',
+      'PublicationTypeAbbreviation',
+      'PublicationYear',
+      'PublicationVolume',
+      'PublicationNumber',
+      'PublicationText',
+      'PublicationDate',
+      'ReferendumDeadline',
+      'IsOldPublicationFormat',
+      'Modified',
+    ],
+    orderBy: [
+      { field: 'PublicationDate', direction: 'asc' },
+      { field: 'BillNumber', direction: 'asc' },
+      { field: 'ID', direction: 'asc' },
+    ],
+  },
 };
 
 /**
  * Page the chosen section directly; deferred or partial navigation collections are never used. The
- * subjects section expands each row's single Subject and Meeting in the same request.
+ * subjects section expands each row's single Subject and Meeting, and the resolutions section each
+ * row's single Bill, in the same request.
  */
 export async function listBusinessSection(
   businessId: string,
@@ -346,13 +593,20 @@ export async function listBusinessSection(
           // Present on every row: null is an unknown meeting, an absent key a dropped expansion.
           Subjects: RawSubjectExpansionSchema.nullable(),
         })
-      : RawSectionSchema.extend({ ID: z.guid() });
+      : section === 'resolutions'
+        ? // A null, deferred, or dropped bill leaves the row's business unknown.
+          RawSectionSchema.extend({ ID: z.guid(), Bills: RawBillExpansionSchema })
+        : RawSectionSchema.extend({ ID: z.guid() });
   const page = await client.collection(
     {
       entity: definition.entity,
       language,
-      filter: `BusinessNumber eq ${odataInt32(businessId)}`,
-      select: ['Language', 'BusinessNumber', ...definition.fields],
+      filter: `${definition.businessNumberPath ?? 'BusinessNumber'} eq ${odataInt32(businessId)}`,
+      select: [
+        'Language',
+        ...(definition.businessNumberPath === undefined ? ['BusinessNumber'] : []),
+        ...definition.fields,
+      ],
       ...(definition.expand && { expand: definition.expand }),
       orderBy: definition.orderBy,
     },
@@ -365,9 +619,12 @@ export async function listBusinessSection(
     ...page,
     items: page.items.map((raw) => {
       const meeting = raw.Subjects?.Meetings;
+      const bill = raw.Bills;
       if (
         raw.Language !== sourceLanguage ||
         (raw.BusinessNumber != null && String(raw.BusinessNumber) !== businessId) ||
+        (bill !== undefined &&
+          (bill.Language !== sourceLanguage || String(bill.BusinessNumber) !== businessId)) ||
         (raw.Subjects != null && raw.Subjects.Language !== sourceLanguage) ||
         (meeting != null && meeting.Language !== sourceLanguage)
       )
@@ -384,6 +641,7 @@ export async function listBusinessSection(
         }),
         ...(raw.NewKey != null && { newKey: raw.NewKey }),
         ...(raw.BillNumber != null && { billNumber: raw.BillNumber }),
+        ...(bill !== undefined && { billNumber: bill.BillNumber }),
         ...(raw.BillType != null && { billTypeId: String(raw.BillType) }),
         ...(raw.BillTypeName != null && { billTypeName: raw.BillTypeName }),
         ...(raw.Title != null && { title: raw.Title }),
@@ -410,11 +668,42 @@ export async function listBusinessSection(
         }),
         ...(raw.PriorityCode != null && { priorityCode: raw.PriorityCode }),
         ...(raw.IdBill != null && { billId: raw.IdBill }),
+        ...(raw.ResolutionNumber != null && { resolutionNumber: raw.ResolutionNumber }),
+        ...(raw.ResolutionDate != null && { resolutionDate: raw.ResolutionDate }),
+        ...(raw.ResolutionId != null && { resolutionTypeId: String(raw.ResolutionId) }),
+        ...(raw.ResolutionText != null && { resolutionText: raw.ResolutionText }),
+        ...(raw.Category != null && { categoryId: String(raw.Category) }),
+        ...(raw.CategoryName != null && { categoryName: raw.CategoryName }),
+        ...(raw.ReferenceType != null && { referenceTypeId: String(raw.ReferenceType) }),
+        ...(raw.ReferenceTypeName != null && { referenceTypeName: raw.ReferenceTypeName }),
+        ...(raw.ReferenceText != null && { referenceText: raw.ReferenceText }),
+        ...(raw.PublicationType != null && { publicationTypeId: String(raw.PublicationType) }),
+        ...(raw.PublicationTypeName != null && { publicationTypeName: raw.PublicationTypeName }),
+        ...(raw.PublicationTypeAbbreviation != null && {
+          publicationTypeAbbreviation: raw.PublicationTypeAbbreviation,
+        }),
+        // Year and page stay strings as published, including the source's literal "null".
+        ...(raw.PublicationYear != null && { publicationYear: raw.PublicationYear }),
+        ...(raw.PublicationVolume != null && { publicationVolume: raw.PublicationVolume }),
+        ...(raw.PublicationNumber != null && { publicationNumber: raw.PublicationNumber }),
+        ...(raw.PublicationText != null && { publicationText: raw.PublicationText }),
+        ...(raw.PublicationDate != null && { publicationDate: raw.PublicationDate }),
+        ...(raw.ReferendumDeadline != null && { referendumDeadline: raw.ReferendumDeadline }),
+        ...(raw.IsOldPublicationFormat != null && {
+          isOldPublicationFormat: raw.IsOldPublicationFormat,
+        }),
         ...(raw.CommitteeNumber != null && { committeeId: String(raw.CommitteeNumber) }),
+        ...(raw.Committee != null && { committeeId: String(raw.Committee) }),
         ...(raw.CommitteeName != null && { committeeName: raw.CommitteeName }),
         ...(raw.Abbreviation != null && { committeeAbbreviation: raw.Abbreviation }),
         ...(raw.Abbreviation1 != null && { committeeAbbreviation1: raw.Abbreviation1 }),
+        ...(raw.CommitteeAbbreviation1 != null && {
+          committeeAbbreviation1: raw.CommitteeAbbreviation1,
+        }),
         ...(raw.Abbreviation2 != null && { committeeAbbreviation2: raw.Abbreviation2 }),
+        ...(raw.CommitteeAbbreviation2 != null && {
+          committeeAbbreviation2: raw.CommitteeAbbreviation2,
+        }),
         ...(raw.PreconsultationDate != null && { preconsultationDate: raw.PreconsultationDate }),
         ...(raw.TreatmentCategory != null && { treatmentCategory: raw.TreatmentCategory }),
         ...(raw.IdSubject !== undefined && { subjectId: raw.IdSubject, businessId }),
@@ -422,6 +711,9 @@ export async function listBusinessSection(
         ...(raw.PublishedNotes != null && { publishedNotes: raw.PublishedNotes }),
         // The normalized DateTime's own calendar day; no timezone is applied.
         ...(meeting?.Date != null && { meetingDate: meeting.Date.slice(0, 10) }),
+        ...(raw.Council != null && { councilId: String(raw.Council) }),
+        ...(raw.CouncilName != null && { councilName: raw.CouncilName }),
+        ...(raw.CouncilAbbreviation != null && { councilAbbreviation: raw.CouncilAbbreviation }),
         ...(meeting?.CouncilName != null && { councilName: meeting.CouncilName }),
         ...(meeting?.IdSession != null && { sessionId: String(meeting.IdSession) }),
         ...(meeting?.SessionName != null && { sessionName: meeting.SessionName }),

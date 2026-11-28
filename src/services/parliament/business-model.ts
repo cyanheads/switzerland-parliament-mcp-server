@@ -65,6 +65,8 @@ export const BusinessSectionSchema = z.enum([
   'related_business',
   'preconsultations',
   'subjects',
+  'resolutions',
+  'publications',
 ]);
 
 /** Summary projection deliberately excludes original large text fields. */

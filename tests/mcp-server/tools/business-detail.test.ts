@@ -39,11 +39,15 @@ const subjectMeeting = {
     SessionName: 'Wintersession 2019',
   },
 };
+const businessNumberFilter = "Language eq 'DE' and (BusinessNumber eq 20991234)";
 const relationCases = [
   {
     section: 'status_history',
     entity: 'BusinessStatus',
     key: 'statusHistory',
+    filter: businessNumberFilter,
+    select:
+      'Language,BusinessNumber,ID,BusinessStatusId,BusinessStatusName,BusinessStatusDate,IsMotionInSecondCouncil,NewKey,Modified',
     order: 'BusinessStatusDate asc,ID asc',
     expand: null,
     row: {
@@ -69,6 +73,9 @@ const relationCases = [
     section: 'bills',
     entity: 'Bill',
     key: 'bills',
+    filter: businessNumberFilter,
+    select:
+      'Language,BusinessNumber,ID,BillNumber,BillType,BillTypeName,Title,BusinessStatus,BusinessStatusText,BusinessStatusDate,SubmissionDate,Modified',
     order: 'BillNumber asc,ID asc',
     expand: null,
     row: {
@@ -101,6 +108,9 @@ const relationCases = [
     section: 'related_business',
     entity: 'RelatedBusiness',
     key: 'relatedBusiness',
+    filter: businessNumberFilter,
+    select:
+      'Language,BusinessNumber,ID,RelatedBusinessNumber,RelatedBusinessShortNumber,RelatedBusinessTitle,RelatedBusinessType,RelatedBusinessTypeName,RelatedBusinessTypeAbbreviation,PriorityCode,Modified',
     order: 'RelatedBusinessNumber asc,ID asc',
     expand: null,
     row: {
@@ -130,6 +140,9 @@ const relationCases = [
     section: 'preconsultations',
     entity: 'Preconsultation',
     key: 'preconsultations',
+    filter: businessNumberFilter,
+    select:
+      'Language,BusinessNumber,ID,IdBill,BillNumber,CommitteeNumber,CommitteeName,Abbreviation,Abbreviation1,Abbreviation2,PreconsultationDate,TreatmentCategory,Modified',
     order: 'PreconsultationDate asc,ID asc',
     expand: null,
     row: {
@@ -163,6 +176,9 @@ const relationCases = [
     section: 'subjects',
     entity: 'SubjectBusiness',
     key: 'subjects',
+    filter: businessNumberFilter,
+    select:
+      'Language,BusinessNumber,IdSubject,Title,SortOrder,PublishedNotes,Modified,Subjects/Language,Subjects/Meetings/Language,Subjects/Meetings/Date,Subjects/Meetings/CouncilName,Subjects/Meetings/IdSession,Subjects/Meetings/SessionName',
     order: 'IdSubject asc',
     expand: 'Subjects/Meetings',
     row: {
@@ -186,7 +202,124 @@ const relationCases = [
       sessionName: 'Wintersession 2019',
     },
   },
+  {
+    section: 'resolutions',
+    entity: 'Resolution',
+    key: 'resolutions',
+    // Resolution has no BusinessNumber; it filters and joins through its one Bills navigation.
+    filter: "Language eq 'DE' and (Bills/BusinessNumber eq 20991234)",
+    select:
+      'Language,ID,IdBill,ResolutionNumber,ResolutionDate,ResolutionId,ResolutionText,Council,CouncilName,CouncilAbbreviation,Category,CategoryName,Committee,CommitteeName,CommitteeAbbreviation1,CommitteeAbbreviation2,Modified,Bills/Language,Bills/BusinessNumber,Bills/BillNumber',
+    order: 'ResolutionDate asc,Bills/BillNumber asc,ResolutionNumber asc,ID asc',
+    expand: 'Bills',
+    row: {
+      ID: guid,
+      IdBill: guid,
+      ResolutionNumber: 3,
+      ResolutionDate: '/Date(1608249600000)/',
+      ResolutionId: 36,
+      ResolutionText: 'Annahme in der Schlussabstimmung',
+      Council: 2,
+      CouncilName: 'Ständerat',
+      CouncilAbbreviation: 'SR',
+      Category: 3,
+      CategoryName: 'Normal',
+      Committee: 25,
+      CommitteeName: 'Kommission [R] *S*',
+      CommitteeAbbreviation1: 'RK-S',
+      CommitteeAbbreviation2: '',
+      Modified: '/Date(1000)/',
+      Bills: { Language: 'DE', BusinessNumber: 20991234, BillNumber: 1 },
+    },
+    expected: {
+      id: guid,
+      modifiedAt: modified,
+      billNumber: 1,
+      billId: guid,
+      resolutionNumber: 3,
+      resolutionDate: '2020-12-18T00:00:00.000',
+      resolutionTypeId: '36',
+      resolutionText: 'Annahme in der Schlussabstimmung',
+      categoryId: '3',
+      categoryName: 'Normal',
+      committeeId: '25',
+      committeeName: 'Kommission [R] *S*',
+      committeeAbbreviation1: 'RK-S',
+      committeeAbbreviation2: '',
+      councilId: '2',
+      councilName: 'Ständerat',
+      councilAbbreviation: 'SR',
+    },
+  },
+  {
+    section: 'publications',
+    entity: 'Objective',
+    key: 'publications',
+    filter: businessNumberFilter,
+    select:
+      'Language,BusinessNumber,ID,IdBill,BillNumber,ReferenceType,ReferenceTypeName,ReferenceText,PublicationType,PublicationTypeName,PublicationTypeAbbreviation,PublicationYear,PublicationVolume,PublicationNumber,PublicationText,PublicationDate,ReferendumDeadline,IsOldPublicationFormat,Modified',
+    order: 'PublicationDate asc,BillNumber asc,ID asc',
+    expand: null,
+    row: {
+      ID: guid,
+      IdBill: guid,
+      BillNumber: 1,
+      ReferenceType: 3,
+      ReferenceTypeName: 'Schlussabstimmungstext',
+      ReferenceText: '',
+      PublicationType: 1,
+      PublicationTypeName: 'Bundesblatt',
+      PublicationTypeAbbreviation: 'BBl',
+      PublicationYear: '2020',
+      PublicationVolume: 'III',
+      PublicationNumber: '9913',
+      PublicationText: 'Zivilgesetzbuch (Ehe für alle) <i>[x]</i>',
+      PublicationDate: '/Date(1609372800000)/',
+      ReferendumDeadline: '/Date(1618012800000)/',
+      IsOldPublicationFormat: false,
+      Modified: '/Date(1000)/',
+    },
+    expected: {
+      id: guid,
+      modifiedAt: modified,
+      billNumber: 1,
+      billId: guid,
+      referenceTypeId: '3',
+      referenceTypeName: 'Schlussabstimmungstext',
+      referenceText: '',
+      publicationTypeId: '1',
+      publicationTypeName: 'Bundesblatt',
+      publicationTypeAbbreviation: 'BBl',
+      publicationYear: '2020',
+      publicationVolume: 'III',
+      publicationNumber: '9913',
+      publicationText: 'Zivilgesetzbuch (Ehe für alle) <i>[x]</i>',
+      publicationDate: '2020-12-31T00:00:00.000',
+      referendumDeadline: '2021-04-10T00:00:00.000',
+      isOldPublicationFormat: false,
+    },
+  },
 ] as const;
+
+/** The long source field each section's 100-row walk fills, and the row field it maps to. */
+const longFields = {
+  status_history: ['BusinessStatusName', 'statusName'],
+  bills: ['Title', 'title'],
+  related_business: ['RelatedBusinessTitle', 'title'],
+  preconsultations: ['CommitteeName', 'committeeName'],
+  subjects: ['Title', 'title'],
+  resolutions: ['ResolutionText', 'resolutionText'],
+  publications: ['PublicationText', 'publicationText'],
+} as const;
+
+/** A case row as its section's query returns it; a Resolution row carries its business only on Bills. */
+function sourceRow(section: string, row: object): Record<string, unknown> {
+  return {
+    ...row,
+    Language: 'DE',
+    ...(section !== 'resolutions' && { BusinessNumber: 20991234 }),
+  };
+}
 
 /** A non-null value of its source type for every property a relationship query can select. */
 const selectableValues: Record<string, unknown> = {
@@ -230,6 +363,34 @@ const selectableValues: Record<string, unknown> = {
   'Subjects/Meetings/CouncilName': 'C',
   'Subjects/Meetings/IdSession': 1,
   'Subjects/Meetings/SessionName': 'S',
+  ResolutionNumber: 1,
+  ResolutionDate: '/Date(0)/',
+  ResolutionId: 1,
+  ResolutionText: 'R',
+  Council: 1,
+  CouncilName: 'C',
+  CouncilAbbreviation: 'C',
+  Category: 1,
+  CategoryName: 'C',
+  Committee: 1,
+  CommitteeAbbreviation1: 'C1',
+  CommitteeAbbreviation2: 'C2',
+  'Bills/Language': 'DE',
+  'Bills/BusinessNumber': 20991234,
+  'Bills/BillNumber': 0,
+  ReferenceType: 1,
+  ReferenceTypeName: 'R',
+  ReferenceText: 'R',
+  PublicationType: 1,
+  PublicationTypeName: 'P',
+  PublicationTypeAbbreviation: 'P',
+  PublicationYear: '2000',
+  PublicationVolume: 'I',
+  PublicationNumber: '1',
+  PublicationText: 'P',
+  PublicationDate: '/Date(0)/',
+  ReferendumDeadline: '/Date(0)/',
+  IsOldPublicationFormat: true,
 };
 
 /** Build the source row a `$select` list describes, nesting each navigation path's value. */
@@ -345,7 +506,7 @@ describe('chparl_get_business', () => {
 
   it.each(relationCases)(
     'maps every $section field and its independent query',
-    async ({ section, entity, key, order, expand, row, expected }) => {
+    async ({ section, entity, key, filter, select, order, expand, row, expected }) => {
       http.reset();
       http.route({
         match: () => true,
@@ -353,12 +514,7 @@ describe('chparl_get_business', () => {
           Response.json(
             new URL(request.url).pathname.includes('Business(')
               ? { d: businessRow }
-              : {
-                  d: {
-                    results: [{ ...row, Language: 'DE', BusinessNumber: 20991234 }],
-                    __count: '4',
-                  },
-                },
+              : { d: { results: [sourceRow(section, row)], __count: '4' } },
           ),
       });
       const result = await runToolContract(getBusinessTool, {
@@ -380,9 +536,8 @@ describe('chparl_get_business', () => {
       });
       const url = new URL(http.calls[1]?.request.url ?? '');
       expect(url.pathname).toBe(`/odata.svc/${entity}`);
-      expect(url.searchParams.get('$filter')).toBe(
-        "Language eq 'DE' and (BusinessNumber eq 20991234)",
-      );
+      expect(url.searchParams.get('$filter')).toBe(filter);
+      expect(url.searchParams.get('$select')).toBe(select);
       expect(url.searchParams.get('$orderby')).toBe(order);
       expect(url.searchParams.get('$expand')).toBe(expand);
       expect(url.searchParams.get('$inlinecount')).toBe('allpages');
@@ -495,6 +650,79 @@ describe('chparl_get_business', () => {
         .properties?.[key],
     );
     expect(Object.keys(advertised.items.properties)).toEqual(order);
+  });
+
+  it.each([
+    [
+      'resolutions',
+      [
+        'id',
+        'modifiedAt',
+        'billNumber',
+        'billId',
+        'resolutionNumber',
+        'resolutionDate',
+        'resolutionTypeId',
+        'resolutionText',
+        'categoryId',
+        'categoryName',
+        'committeeId',
+        'committeeName',
+        'committeeAbbreviation1',
+        'committeeAbbreviation2',
+        'councilId',
+        'councilName',
+        'councilAbbreviation',
+      ],
+    ],
+    [
+      'publications',
+      [
+        'id',
+        'modifiedAt',
+        'billNumber',
+        'billId',
+        'referenceTypeId',
+        'referenceTypeName',
+        'referenceText',
+        'publicationTypeId',
+        'publicationTypeName',
+        'publicationTypeAbbreviation',
+        'publicationYear',
+        'publicationVolume',
+        'publicationNumber',
+        'publicationText',
+        'publicationDate',
+        'referendumDeadline',
+        'isOldPublicationFormat',
+      ],
+    ],
+  ] as const)('advertises %s row fields in the shared row field order', async (key, order) => {
+    const advertised = AdvertisedRowsSchema.parse(
+      z.toJSONSchema(getBusinessTool.output, { io: 'output', target: 'draft-2020-12' })
+        .properties?.[key],
+    );
+    expect(Object.keys(advertised.items.properties)).toEqual(order);
+    // content[] renders the parsed row in the same order; these keys are also the section names.
+    const testCase = relationCases.find((item) => item.section === key);
+    http.reset();
+    http.route({
+      match: () => true,
+      respond: (request) =>
+        Response.json(
+          new URL(request.url).pathname.includes('Business(')
+            ? { d: businessRow }
+            : { d: { results: [sourceRow(key, testCase?.row ?? {})], __count: '1' } },
+        ),
+    });
+    const result = await runToolContract(getBusinessTool, {
+      businessId: '20991234',
+      section: key,
+    });
+    const text = textContent(result);
+    const positions = order.map((field) => text.indexOf(`**${key}\\[0\\].${field}:**`));
+    expect(positions.every((position) => position >= 0)).toBe(true);
+    expect(positions).toEqual([...positions].sort((a, b) => a - b));
   });
 
   function serveSubject(language: string, subjects?: unknown) {
@@ -646,6 +874,380 @@ describe('chparl_get_business', () => {
     expect(http.calls).toHaveLength(2);
   });
 
+  function serveSectionRows(rows: readonly object[]) {
+    http.reset();
+    http.route({
+      match: () => true,
+      respond: (request) =>
+        Response.json(
+          new URL(request.url).pathname.includes('Business(')
+            ? { d: businessRow }
+            : { d: { results: rows, __count: String(rows.length) } },
+        ),
+    });
+  }
+
+  const rowId = (index: number) => `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`;
+  const resolutionBill = (billNumber: number) => ({
+    Language: 'DE',
+    BusinessNumber: 20991234,
+    BillNumber: billNumber,
+  });
+  /** Every selected Resolution property, null unless the row publishes it. */
+  const resolutionSource = (fields: Record<string, unknown>) => ({
+    ID: rowId(1),
+    Language: 'DE',
+    IdBill: guid,
+    ResolutionNumber: 1,
+    ResolutionDate: '/Date(1561075200000)/',
+    ResolutionId: null,
+    ResolutionText: null,
+    Council: null,
+    CouncilName: null,
+    CouncilAbbreviation: null,
+    Category: 3,
+    CategoryName: 'Normal',
+    Committee: null,
+    CommitteeName: null,
+    CommitteeAbbreviation1: null,
+    CommitteeAbbreviation2: null,
+    Modified: '/Date(1000)/',
+    Bills: resolutionBill(1),
+    ...fields,
+  });
+
+  it('keeps sparse committee, continuation, and textless resolutions as published on both surfaces', async () => {
+    serveSectionRows([
+      resolutionSource({
+        ResolutionDate: '/Date(1424390400000)/',
+        ResolutionId: 16,
+        ResolutionText: 'Folge geben (Erstrat)',
+        Committee: 12,
+        CommitteeName: 'Kommission für Rechtsfragen Nationalrat',
+        CommitteeAbbreviation1: 'RK-N',
+        Bills: resolutionBill(0),
+      }),
+      resolutionSource({
+        ID: rowId(2),
+        ResolutionText: 'Fristverlängerung',
+        Council: 1,
+        CouncilName: 'Nationalrat',
+        CouncilAbbreviation: 'NR',
+      }),
+      // Continues the row before it: same bill and day, no council, committee, or wording code.
+      resolutionSource({
+        ID: rowId(3),
+        ResolutionNumber: 2,
+        ResolutionText: 'Bis zur Sommersession 2021.',
+      }),
+      resolutionSource({
+        ID: rowId(4),
+        ResolutionNumber: 3,
+        Council: 3,
+        CouncilName: 'Vereinigte Bundesversammlung',
+        CouncilAbbreviation: 'VBV',
+        Category: 4,
+        CategoryName: 'Ergänzung',
+        Modified: null,
+      }),
+    ]);
+    const result = await runToolContract(getBusinessTool, {
+      businessId: '20991234',
+      section: 'resolutions',
+    });
+    expect(result.isError).not.toBe(true);
+    expect(getBusinessTool.output.parse(result.structuredContent).resolutions).toEqual([
+      {
+        id: rowId(1),
+        modifiedAt: modified,
+        billNumber: 0,
+        billId: guid,
+        resolutionNumber: 1,
+        resolutionDate: '2015-02-20T00:00:00.000',
+        resolutionTypeId: '16',
+        resolutionText: 'Folge geben (Erstrat)',
+        categoryId: '3',
+        categoryName: 'Normal',
+        committeeId: '12',
+        committeeName: 'Kommission für Rechtsfragen Nationalrat',
+        committeeAbbreviation1: 'RK-N',
+      },
+      {
+        id: rowId(2),
+        modifiedAt: modified,
+        billNumber: 1,
+        billId: guid,
+        resolutionNumber: 1,
+        resolutionDate: '2019-06-21T00:00:00.000',
+        resolutionText: 'Fristverlängerung',
+        categoryId: '3',
+        categoryName: 'Normal',
+        councilId: '1',
+        councilName: 'Nationalrat',
+        councilAbbreviation: 'NR',
+      },
+      {
+        id: rowId(3),
+        modifiedAt: modified,
+        billNumber: 1,
+        billId: guid,
+        resolutionNumber: 2,
+        resolutionDate: '2019-06-21T00:00:00.000',
+        resolutionText: 'Bis zur Sommersession 2021.',
+        categoryId: '3',
+        categoryName: 'Normal',
+      },
+      {
+        id: rowId(4),
+        billNumber: 1,
+        billId: guid,
+        resolutionNumber: 3,
+        resolutionDate: '2019-06-21T00:00:00.000',
+        categoryId: '4',
+        categoryName: 'Ergänzung',
+        councilId: '3',
+        councilName: 'Vereinigte Bundesversammlung',
+        councilAbbreviation: 'VBV',
+      },
+    ]);
+    const text = textContent(result);
+    expect(text).toContain('**resolutions\\[0\\].billNumber:** 0');
+    expect(text).toContain('**resolutions\\[2\\].resolutionText:** Bis zur Sommersession 2021.');
+    for (const absent of [
+      'resolutions\\[0\\].councilId',
+      'resolutions\\[0\\].committeeAbbreviation2',
+      'resolutions\\[1\\].resolutionTypeId',
+      'resolutions\\[1\\].committeeId',
+      'resolutions\\[2\\].councilName',
+      'resolutions\\[2\\].committeeName',
+      'resolutions\\[2\\].resolutionTypeId',
+      'resolutions\\[3\\].resolutionText',
+      'resolutions\\[3\\].modifiedAt',
+    ])
+      expect(text).not.toContain(absent);
+    expectBusinessParity(result);
+  });
+
+  /** Every selected Objective property, null unless the row publishes it. */
+  const objectiveSource = (fields: Record<string, unknown>) => ({
+    ID: rowId(1),
+    Language: 'DE',
+    BusinessNumber: 20991234,
+    IdBill: guid,
+    BillNumber: 0,
+    ReferenceType: 6,
+    ReferenceTypeName: 'Bericht',
+    ReferenceText: null,
+    PublicationType: 1,
+    PublicationTypeName: 'Bundesblatt',
+    PublicationTypeAbbreviation: 'BBl',
+    PublicationYear: null,
+    PublicationVolume: null,
+    PublicationNumber: null,
+    PublicationText: null,
+    PublicationDate: '/Date(1724198400000)/',
+    ReferendumDeadline: null,
+    IsOldPublicationFormat: false,
+    Modified: '/Date(1000)/',
+    ...fields,
+  });
+
+  it('keeps placeholder, old-format, AS, and unpublished citations as published on both surfaces', async () => {
+    serveSectionRows([
+      // The source's own placeholders: the string "null" and 1900-01-01.
+      objectiveSource({
+        PublicationYear: 'null',
+        PublicationNumber: 'null',
+        PublicationDate: '/Date(-2208988800000)/',
+      }),
+      // An old-format citation dated decades after its volume year.
+      objectiveSource({
+        ID: rowId(2),
+        BillNumber: 1,
+        ReferenceType: 3,
+        ReferenceTypeName: 'Schlussabstimmungstext',
+        PublicationYear: '1991',
+        PublicationVolume: 'III',
+        PublicationNumber: '1584',
+        PublicationDate: '/Date(1395360000000)/',
+        ReferendumDeadline: '/Date(695260800000)/',
+        IsOldPublicationFormat: true,
+      }),
+      objectiveSource({
+        ID: rowId(3),
+        BillNumber: 1,
+        ReferenceType: 5,
+        ReferenceTypeName: 'Amtliche Sammlung',
+        PublicationType: 2,
+        PublicationTypeName: 'Amtliche Sammlung',
+        PublicationTypeAbbreviation: 'AS',
+        PublicationYear: '2002',
+        PublicationNumber: '3371',
+      }),
+      objectiveSource({
+        ID: rowId(4),
+        BillNumber: 2,
+        ReferenceType: 1,
+        ReferenceTypeName: 'Beratungsgegenstand / Entwurf',
+        ReferenceText: 'Entwurf 2',
+        PublicationText: 'Entwurf 2',
+        Modified: null,
+      }),
+    ]);
+    const result = await runToolContract(getBusinessTool, {
+      businessId: '20991234',
+      section: 'publications',
+    });
+    expect(result.isError).not.toBe(true);
+    const base = { modifiedAt: modified, billId: guid, publicationTypeId: '1' };
+    const gazette = { publicationTypeName: 'Bundesblatt', publicationTypeAbbreviation: 'BBl' };
+    expect(getBusinessTool.output.parse(result.structuredContent).publications).toEqual([
+      {
+        id: rowId(1),
+        ...base,
+        billNumber: 0,
+        referenceTypeId: '6',
+        referenceTypeName: 'Bericht',
+        ...gazette,
+        publicationYear: 'null',
+        publicationNumber: 'null',
+        publicationDate: '1900-01-01T00:00:00.000',
+        isOldPublicationFormat: false,
+      },
+      {
+        id: rowId(2),
+        ...base,
+        billNumber: 1,
+        referenceTypeId: '3',
+        referenceTypeName: 'Schlussabstimmungstext',
+        ...gazette,
+        publicationYear: '1991',
+        publicationVolume: 'III',
+        publicationNumber: '1584',
+        publicationDate: '2014-03-21T00:00:00.000',
+        referendumDeadline: '1992-01-13T00:00:00.000',
+        isOldPublicationFormat: true,
+      },
+      {
+        id: rowId(3),
+        ...base,
+        billNumber: 1,
+        referenceTypeId: '5',
+        referenceTypeName: 'Amtliche Sammlung',
+        publicationTypeId: '2',
+        publicationTypeName: 'Amtliche Sammlung',
+        publicationTypeAbbreviation: 'AS',
+        publicationYear: '2002',
+        publicationNumber: '3371',
+        publicationDate: '2024-08-21T00:00:00.000',
+        isOldPublicationFormat: false,
+      },
+      {
+        id: rowId(4),
+        billId: guid,
+        billNumber: 2,
+        referenceTypeId: '1',
+        referenceTypeName: 'Beratungsgegenstand / Entwurf',
+        referenceText: 'Entwurf 2',
+        publicationTypeId: '1',
+        ...gazette,
+        publicationText: 'Entwurf 2',
+        publicationDate: '2024-08-21T00:00:00.000',
+        isOldPublicationFormat: false,
+      },
+    ]);
+    const text = textContent(result);
+    expect(text).toContain('**publications\\[0\\].publicationYear:** null');
+    expect(text).toContain('**publications\\[0\\].publicationDate:** 1900-01-01T00:00:00.000');
+    expect(text).toContain('**publications\\[0\\].isOldPublicationFormat:** false');
+    expect(text).toContain('**publications\\[1\\].isOldPublicationFormat:** true');
+    for (const absent of [
+      'publications\\[0\\].publicationVolume',
+      'publications\\[0\\].referendumDeadline',
+      'publications\\[0\\].referenceText',
+      'publications\\[3\\].publicationYear',
+      'publications\\[3\\].publicationNumber',
+      'publications\\[3\\].modifiedAt',
+    ])
+      expect(text).not.toContain(absent);
+    expectBusinessParity(result);
+  });
+
+  it.each([
+    { name: 'a null bill', bills: null },
+    {
+      name: 'a deferred bill',
+      bills: {
+        __deferred: {
+          uri: `https://ws.parlament.ch/odata.svc/Resolution(ID=guid'${guid}',Language='DE')/Bills`,
+        },
+      },
+    },
+    { name: 'a bill in another language', bills: { ...resolutionBill(1), Language: 'FR' } },
+    {
+      name: 'a bill of another business',
+      bills: { ...resolutionBill(1), BusinessNumber: 20991235 },
+    },
+    {
+      name: 'a bill without a business number',
+      bills: { ...resolutionBill(1), BusinessNumber: null },
+    },
+    { name: 'a missing expansion', bills: undefined },
+  ])('rejects a resolution with $name as a serialization error', async ({ bills }) => {
+    const { Bills: _joined, ...unjoined } = resolutionSource({ ResolutionText: 'Annahme' });
+    serveSectionRows([{ ...unjoined, ...(bills !== undefined && { Bills: bills }) }]);
+    const result = await runToolContract(getBusinessTool, {
+      businessId: '20991234',
+      section: 'resolutions',
+    });
+    expect(result.structuredContent).toMatchObject({
+      error: { code: JsonRpcErrorCode.SerializationError },
+    });
+    expect(result.structuredContent).not.toHaveProperty('resolutions');
+    expect(http.calls).toHaveLength(2);
+  });
+
+  it.each(['resolutions', 'publications'] as const)(
+    'returns an empty %s page with the no-records notice',
+    async (section) => {
+      serveSectionRows([]);
+      const result = await runToolContract(getBusinessTool, { businessId: '20991234', section });
+      expect(result.structuredContent).toMatchObject({
+        found: true,
+        [section]: [],
+        returnedCount: 0,
+        totalCount: 0,
+        hasMore: false,
+      });
+      expect(result.structuredContent).not.toHaveProperty('nextOffset');
+      expect(textContent(result)).toContain('no published records in this section');
+      expectBusinessParity(result);
+    },
+  );
+
+  it.each([
+    ['resolutions', 582],
+    ['publications', 537],
+  ] as const)(
+    'sends one %s page request of at most %i bytes at maximum widths',
+    async (section, bound) => {
+      serveSectionRows([]);
+      await withWorkflow(createMockContext(), (workflow) =>
+        listBusinessSection(
+          '2147483647',
+          section,
+          'it',
+          { limit: 100, offset: Number.MAX_SAFE_INTEGER },
+          workflow,
+        ),
+      );
+      expect(http.calls).toHaveLength(1);
+      const url = new URL(http.calls[0]?.request.url ?? '');
+      expect(url.searchParams.get('$top')).toBe('100');
+      expect(url.search.length - 1).toBeLessThanOrEqual(bound);
+    },
+  );
+
   it.each([
     { total: '0', offset: 0, guidance: 'no published records' },
     { total: '3', offset: 3, guidance: 'offset:0' },
@@ -724,25 +1326,10 @@ describe('chparl_get_business', () => {
   it.each(relationCases)(
     'returns and completely continues 100 full $section rows per page on both surfaces',
     async ({ section, row, expected, key }) => {
-      const longField =
-        section === 'status_history'
-          ? 'BusinessStatusName'
-          : section === 'related_business'
-            ? 'RelatedBusinessTitle'
-            : section === 'preconsultations'
-              ? 'CommitteeName'
-              : 'Title';
-      const outputField =
-        section === 'status_history'
-          ? 'statusName'
-          : section === 'preconsultations'
-            ? 'committeeName'
-            : 'title';
+      const [longField, outputField] = longFields[section];
       const total = 250;
       const rows = Array.from({ length: total }, (_, index) => ({
-        ...row,
-        Language: 'DE',
-        BusinessNumber: 20991234,
+        ...sourceRow(section, row),
         ...(section === 'subjects'
           ? { IdSubject: String(9007199254740993n + BigInt(index)) }
           : { ID: `00000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}` }),
@@ -1145,6 +1732,7 @@ describe('chparl_get_business', () => {
     { section: 'overview', limit: 1 },
     { section: 'texts', offset: 0 },
     { section: 'subjects', textFields: ['description'] },
+    { section: 'resolutions', textFields: ['description'] },
   ] as const)('publishes incompatible-fields recovery for %o', async (input) => {
     const result = await runToolContract(getBusinessTool, { businessId: '20991234', ...input });
     expect(result.structuredContent).toMatchObject({
