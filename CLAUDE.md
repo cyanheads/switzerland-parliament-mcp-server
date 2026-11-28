@@ -2,7 +2,7 @@
 
 **Server:** switzerland-parliament-mcp-server
 **Version:** 0.2.1
-**Framework:** [@cyanheads/mcp-ts-core](https://www.npmjs.com/package/@cyanheads/mcp-ts-core) `^0.13.22`
+**Framework:** [@cyanheads/mcp-ts-core](https://www.npmjs.com/package/@cyanheads/mcp-ts-core) `^0.13.24`
 **Engines:** Bun ≥1.4.4, Node ≥24.0.0
 **MCP SDK:** `@modelcontextprotocol/server` ^2.4.0
 **Zod:** ^4.6.7
@@ -48,7 +48,7 @@ Tailor suggestions to what's actually missing or stale — don't recite the full
 
 All seven tools are read-only, idempotent public-source lookups. Definitions live in `src/mcp-server/tools/definitions/`, register directly in `src/index.ts`, and use `chparl_` names.
 
-`chparl_search_business` discovers canonical IDs by title, submitter, topic `tagId`, committee role, or a member's `personNumber` and `role` (the role routes read `BusinessRole`); `chparl_get_business` reads one section at a time, and its `subjects` rows carry their meeting's date, council, and session. `chparl_get_votes` discovers roll calls by business/session, reads a person's voting history directly (rows carry the roll call's subject and yes/no meanings), or selects a roll call for member decisions and complete group counts. `chparl_search_transcripts` runs in debate order and joins business through debate subjects, re-reading a business over 20 subjects against the call's `council`, `sessionId`, and date bounds before refusing it; it maps passages back through a best-effort `subjectBusinesses` lookup (batched by encoded length, its own 10-second bound, degrading with a notice on any upstream failure; only cancellation, the workflow deadline, or a programmer error fail the call). Member workflows use `PersonNumber`, the key `Person`, `MemberCouncil`, and `BusinessRole.MemberCouncilNumber` share. `chparl_search_members` with `committeeId` pages that committee's current `MemberCommittee` memberships through the `MembersCouncil` expansion; `membership` `former`/`all` fails as `incompatible_fields`, and `committeeFound` separates an unknown committee from an empty roster. With `asOf` it reads `MemberCommitteeHistory` for the roster on a past day, and `interest` searches `PersonInterest` declarations instead of affiliations. `chparl_get_member` section `committees` holds current memberships and `committee_history` the past-and-current ledger.
+`chparl_search_business` discovers canonical IDs by title, submitter, topic `tagId`, committee role, or a member's `personNumber` and `role` (the role routes read `BusinessRole`); `chparl_get_business` reads one section at a time, and its `subjects` rows carry their meeting's date, council, and session; `resolutions` reads `Resolution` through `Bills/BusinessNumber` (it has no BusinessNumber), and `publications` reads `Objective`. `chparl_get_votes` discovers roll calls by business/session, reads a person's voting history directly (rows carry the roll call's subject and yes/no meanings), or selects a roll call for member decisions and complete group counts. `chparl_search_transcripts` runs in debate order and joins business through debate subjects, re-reading a business over 20 subjects against the call's `council`, `sessionId`, and date bounds before refusing it; it maps passages back through a best-effort `subjectBusinesses` lookup (batched by encoded length, its own 10-second bound, degrading with a notice on any upstream failure; only cancellation, the workflow deadline, or a programmer error fail the call). Member workflows use `PersonNumber`, the key `Person`, `MemberCouncil`, and `BusinessRole.MemberCouncilNumber` share. `chparl_search_members` with `committeeId` pages that committee's current `MemberCommittee` memberships through the `MembersCouncil` expansion; `membership` `former`/`all` fails as `incompatible_fields`, and `committeeFound` separates an unknown committee from an empty roster. With `asOf` it reads `MemberCommitteeHistory` for the roster on a past day, and `interest` searches `PersonInterest` declarations instead of affiliations. `chparl_get_member` section `committees` holds current memberships and `committee_history` the past-and-current ledger.
 
 `chparl_list_reference` resolves source codes before discovery. For example:
 
@@ -64,8 +64,9 @@ Its definition validates topic-specific dates and `query`, resolves effective fi
 - Every successful result carries `provenance` with attribution, source URLs, and actual download or snapshot dates.
 - A collection page holds `min(limit, cap)` whole rows; the caller sizes a response through `limit`, never a server-side byte budget, and fields are never shortened. The 24,000-byte `WHOLE_RESULT_NOTICE_BYTES` in `parliament-format.ts`, measured with `completeResultBytes`, only triggers the single-record size notices: the business texts outline, the member overview, the votes groups aggregate, and an exact transcript passage.
 - The source serves URL-encoded query strings of at most 2,048 bytes; `ODataClient` refuses a longer request before dispatch as ValidationError `request_too_long`. Every server-built ID list must fit at maximum ID width.
+- The source parses `$skip` as a signed Int32; `buildODataUrl` sends a larger offset as `MAX_SOURCE_SKIP` (2,147,483,647), which returns the empty past-end page and the whole-query count, so every `offset` up to `Number.MAX_SAFE_INTEGER` stays valid.
 - Each `chparl_get_business` relationship array has its own row schema picking exactly the fields its section's `$select` lets the mapping emit, in the superset's key order; a mapped field missing from its pick is dropped from both surfaces.
-- Business searches continue with `nextCursor`; other paged sections use `nextOffset` based on delivered rows. Author searches omit counts and use one extra matching row; committee pages, and `personNumber` pages without `role`, count role rows and omit a distinct business total, while one `role` reports an exact `totalCount`. A `tagId` search without `committeeId` or `personNumber` needs a submission-date window of at most 366 days and reports `totalCount` on its first page only: a continuation sends just its counted page request, never a recount.
+- Business searches continue with `nextCursor`; other paged sections use `nextOffset` based on delivered rows. Author searches omit counts and scan `ID` ranges below the cursor, newest first, for one extra matching row, selecting only `ID` and `Language` and then hydrating the delivered rows in 50-ID batches; a scan that reaches its time limit returns what it found, possibly nothing, with `hasMore: true` and a cursor at the lowest business ID searched; committee pages, and `personNumber` pages without `role`, count role rows and omit a distinct business total, while one `role` reports an exact `totalCount`. A `tagId` search without `committeeId` or `personNumber` needs a submission-date window of at most 366 days and reports `totalCount` on its first page only: a continuation sends just its counted page request, never a recount.
 - Vote rows use canonical `CantonNumber` for `cantonId` and retain source `Voting.CantonID` as `votingCantonId`. Decision buckets preserve all distinct published labels in `decisionTexts`, including unknown codes.
 - Business text selection returns whole named fields; automatic overflow can return `textDocument.kind: "outline"`. Member page counts have `scope: "page"`; complete vote/group counts require `mode: "groups"`.
 - No domain environment variables, credentials, domain resources, prompts, persistent cache, or background tasks are required; the only resources are the published skill's `skill://` files, served by the SDK.
@@ -224,7 +225,7 @@ Available skills:
 | `bun run format:unsafe` | Also apply Biome's unsafe autofixes — review the diff; they can change behavior |
 | `bun run test` | Run tests (Vitest — use `bun run test`, not `bun test`) |
 | `bun run test:coverage` | Run Vitest with Istanbul coverage |
-| `bun run start` | Run the built server with Node; transport from environment |
+| `bun run start` | Run the built server (`node dist/index.js`, which `bunfig.toml` `[run] bun = true` runs under Bun; call `node dist/index.js` directly for Node); transport from environment |
 | `bun run release:github` | Create release assets through the authorized release workflow |
 | `bun run publish-mcp` | Publish registry metadata through the authorized release workflow |
 | `bun run start:stdio` | Production mode (stdio) |
@@ -232,8 +233,6 @@ Available skills:
 | `bun run changelog:build` | Regenerate `CHANGELOG.md` from `changelog/<major.minor>.x/<version>.md` |
 | `bun run changelog:check` | Verify `CHANGELOG.md` is in sync (used by devcheck) |
 | `bun run bundle` | Build, pack, and clean a `.mcpb` for one-click Claude Desktop install |
-
-**Dependency hold:** `vitest` and `@vitest/coverage-istanbul` stay pinned at exactly `5.1.0` (both in `devcheck.config.json` `outdated.allowlist`). Under 5.1.1 the forks pool calls `child.channel.unref()`, which Bun's `child_process` lacks, so every forked test file fails to start on the Bun lane (`bun --bun run test`). Re-check each new vitest release on that lane and drop the hold once it passes.
 
 **CI is one file.** `.github/workflows/codeql.yml` (scaffolded) is the only GitHub Actions workflow: CodeQL is GitHub-owned end to end, and the file runs only while the repo's CodeQL *default setup* is turned off. Verification — `devcheck`, tests, the release gates — runs locally; don't add a workflow that re-runs it.
 
@@ -287,7 +286,7 @@ security: false                            # optional — true ONLY for a source
 ```ts
 // Framework — z is re-exported, no separate zod import needed
 import { tool, z } from '@cyanheads/mcp-ts-core';
-import { McpError, JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
+import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 
 // Server's own code — via path alias
 import { getParliamentService } from '@/services/parliament/parliament-service.js';

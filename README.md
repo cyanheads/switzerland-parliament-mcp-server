@@ -40,9 +40,9 @@ Results credit **Parlamentsdienste der Bundesversammlung, Bern**, with source UR
 | Tool | Description |
 |:---|:---|
 | `chparl_search_business` | Find business by title, submitter, type, status, submission session, dates, topic tag, committee role, or a member's own roles |
-| `chparl_get_business` | Read business metadata, original texts, status history, bills, related business, committee consultations, or debate subjects |
+| `chparl_get_business` | Read business metadata, original texts, status history, bills, related business, committee consultations, debate subjects, council and committee decisions, or gazette citations |
 | `chparl_get_votes` | Find Nationalrat roll calls, page member decisions, or read complete vote and parliamentary-group counts |
-| `chparl_search_transcripts` | Find debate passages by business, subject, speaker, session, council, or dates; retrieve original text |
+| `chparl_search_transcripts` | Find debate passages by business, subject, speaker, session, council, passage type, or dates; retrieve original text |
 | `chparl_search_members` | Find current or former parliamentary affiliation records by name, council, canton, party, or group, list a committee's current members or its members on a past day, or find the members who declare an interest |
 | `chparl_get_member` | Read parliamentary identity, council terms, current committee memberships, committee history, or declared interests |
 | `chparl_list_reference` | Resolve identifiers, coverage, languages, codes, committees, topic tags, and sessions |
@@ -53,7 +53,7 @@ Results credit **Parlamentsdienste der Bundesversammlung, Bern**, with source UR
 
 - `query` (title substring), `author` (published submitter label, not every co-signatory), `typeId`, `statusId`, `sessionId` (submission session), `committeeId`, `personNumber`, `role`, `tagId`, and inclusive `submittedFrom` / `submittedTo`. Newest business IDs first, default 20/max 100. Text too long for the source's 2,048-byte URL-encoded query string fails as `request_too_long` instead of being sent
 - `personNumber` lists the business where that member holds a published role, former members and co-signatures included, and cannot combine with `committeeId`. `role` (`author`, `cosignatory`, `spokesperson`, `opponent`, `successor`) narrows it to one role and requires `personNumber`. `tagId` (a `chparl_list_reference` topic `tags` id) matches one whole element of a business's tags; without `committeeId` or `personNumber` it needs `submittedFrom` and `submittedTo` at most 366 days apart, or fails as `tag_scope_required`
-- Continue with `nextCursor` and unchanged filters; a cursor from other filters fails as `invalid_cursor`. `totalCount` is reported without author or committee filters, and with `personNumber` plus `role`; a `tagId` search without `committeeId` or `personNumber` reports it on the first page only. Author searches use an extra matching row to establish continuation; committee searches, and `personNumber` searches without `role`, page role rows, so pages can be short
+- Continue with `nextCursor` and unchanged filters; a cursor from other filters fails as `invalid_cursor`. `totalCount` is reported without author or committee filters, and with `personNumber` plus `role`; a `tagId` search without `committeeId` or `personNumber` reports it on the first page only. Author searches use an extra matching row to establish continuation and search newest first within a time limit, so an author page can be short or empty with `hasMore: true`; its notice names the lowest business ID searched and `nextCursor` continues below it; committee searches, and `personNumber` searches without `role`, page role rows, so pages can be short
 
 ---
 
@@ -61,7 +61,8 @@ Results credit **Parlamentsdienste der Bundesversammlung, Bern**, with source UR
 
 - Canonical eight-digit `businessId` or an exact published short number such as `99.1234`. A short number matching several businesses fails as `ambiguous_business_number`, and a miss returns `found: false`
 - `overview` (default) returns metadata and `availableTextFields` with UTF-8 sizes. `texts` returns `textDocument.kind: "full" | "outline"`: several large fields become an outline, and named `textFields` always return whole
-- `status_history`, `bills`, `related_business`, `preconsultations`, and `subjects` page independently, default 20/max 100 with `nextOffset`. `subjects` rows carry the `meetingDate`, `councilName`, `sessionId`, and `sessionName` of their meeting, and their IDs narrow `chparl_search_transcripts`; linked bills are parliamentary records, not enacted law
+- `status_history`, `bills`, `related_business`, `preconsultations`, `subjects`, `resolutions`, and `publications` page independently, default 20/max 100 with `nextOffset`. `subjects` rows carry the `meetingDate`, `councilName`, `sessionId`, and `sessionName` of their meeting, and their IDs narrow `chparl_search_transcripts`; linked bills are parliamentary records, not enacted law
+- `resolutions` rows are each council's and committee's recorded decisions per bill, with Parliament's procedural notes and rows continuing the one before, as published; `billNumber` joins the `bills` rows and a roll call's `billNumber`. `publications` rows are the Federal Gazette (BBl/FF) and Official Compilation (AS) citations of drafts, opinions, and adopted texts, with `referendumDeadline`. Each citation belongs to its language edition, no text is returned, year, volume, and page stay strings as published (placeholders such as `"null"` and 1900-01-01 included), and Official Compilation coverage is partial
 
 ---
 
@@ -76,7 +77,7 @@ Results credit **Parlamentsdienste der Bundesversammlung, Bern**, with source UR
 
 ### `chparl_search_transcripts` <sub>tool</sub>
 
-- Both councils from the **1999 winter session**. Scope with `businessId` or `subjectId` (exclusive), `personNumber`, `sessionId`, or a date bound; `council` only narrows. `query` (original-text substring) also needs `sessionId` or a closed range of at most **31 calendar days**, and text too long for the source's 2,048-byte URL-encoded query string fails as `request_too_long`
+- Both councils from the **1999 winter session**. Scope with `businessId` or `subjectId` (exclusive), `personNumber`, `sessionId`, or a date bound; `council` and `type` (1 speech, 2 vote announcement, 3 heading or procedural note) only narrow. `query` (original-text substring) also needs `sessionId` or a closed range of at most **31 calendar days**, and text too long for the source's 2,048-byte URL-encoded query string fails as `request_too_long`
 - Metadata with `textSizeBytes` by default (20/max 100); `includeText: true` returns whole passages (3/max 10); an exact `transcriptId` defaults to full text. Searches run in debate order, oldest first: meeting day, sitting, debate subject, then `sortOrder` within the subject. Continue with `nextOffset`
 - A business search covers up to 20 debate subjects. A business with more is searched when `council`, `sessionId`, `dateFrom`, or `dateTo` leave at most 20 of its subjects; otherwise it fails as `business_scope_too_broad`, so page `chparl_get_business` section `subjects` and pass one `subjectId`. `found` marks exact-ID misses, `scopeFound` a missing business
 - `subjectBusinesses` maps each delivered passage's `subjectId` to the businesses published for that debate subject, whose `businessId` feeds `chparl_get_business` and `chparl_get_votes`. A passage's own `businessId` comes only from vote announcements. When that lookup fails for any upstream reason or outlasts its 10-second bound, the field is omitted with a notice and the passages are unchanged
@@ -103,7 +104,7 @@ Results credit **Parlamentsdienste der Bundesversammlung, Bern**, with source UR
 ### `chparl_list_reference` <sub>tool</sub>
 
 - Static topics `identifiers`, `coverage`, `languages`, and `statuses` (the official vocabulary effective 1 July 2023, each code tagged `era: "legacy" | "current"`). Live dictionaries `business_types`, `tags`, `councils`, `cantons`, `parties`, `groups`, `committees`, and `sessions`; a `tags` id feeds `chparl_search_business` `tagId`
-- Default 50/max 100, `nextOffset`. Only `sessions` accepts dates: `dateFrom` bounds the start and `dateTo` the end, inclusively
+- Default 50/max 100, `nextOffset`. Only `sessions` accepts dates: `dateFrom` bounds the start and `dateTo` the end, inclusively, so a session matches only when it lies wholly inside the window
 - `query` filters `committees`, `parties`, and `groups` by a case- and accent-insensitive substring of each entry's label or abbreviation in the selected metadata language; abbreviations differ by language (`WAK-N` is `CER-N` in `fr`). With it, `totalCount`, `nextOffset`, and `hasMore` describe the filtered set. On another topic it fails as `incompatible_fields`
 
 ## Features
@@ -164,7 +165,7 @@ No server-specific environment variables are required.
 | `MCP_SESSION_MODE` | HTTP session mode: `stateless`, `stateful`, or `auto`. | `stateless` |
 | `MCP_AUTH_MODE` | Authentication: `none`, `jwt`, or `oauth`. | `none` |
 | `MCP_LOG_LEVEL` | Log level (`debug`, `info`, `warning`, `error`, etc.). | `info` |
-| `LOGS_DIR` | Directory for log files (Node.js only). | `<app-root>/logs` |
+| `LOGS_DIR` | Directory for log files (Node.js only). A relative path resolves against the application root, which for an installed server is the server package's own directory. | `<app-root>/logs` |
 | `STORAGE_PROVIDER_TYPE` | Storage backend: `in-memory`, `filesystem`, `supabase`, `cloudflare-kv/r2/d1`. | `in-memory` |
 | `OTEL_ENABLED` | Enable [OpenTelemetry](https://github.com/cyanheads/mcp-ts-core/tree/main/docs/telemetry). | `false` |
 
