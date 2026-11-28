@@ -25,6 +25,7 @@ import {
 import {
   buildODataUrl,
   MAX_QUERY_STRING_BYTES,
+  MAX_SOURCE_SKIP,
   ODataClient,
   type ODataPage,
   type ODataQuery,
@@ -163,8 +164,8 @@ async function readBusinessSubjects(
 /**
  * Predicates on a subject's meeting for the search's council, session, and inclusive day filters.
  * A subject's meeting has the same day, session, and council as each of its passages, so narrowing
- * by them drops no matching passage. A speaker cannot narrow: filtering subjects by their passages'
- * speaker needs `any()`, which the source's OData v2 lacks.
+ * by them drops no matching passage. A speaker or passage type cannot narrow: filtering subjects by
+ * a property of their passages needs `any()`, which the source's OData v2 lacks.
  */
 function meetingPredicates(filters: TranscriptFilters): string[] {
   const predicates: string[] = [];
@@ -232,6 +233,7 @@ export async function searchTranscripts(
     predicates.push(`MeetingDate ge ${odataString(filters.dateFrom.replaceAll('-', ''))}`);
   if (filters.dateTo !== undefined)
     predicates.push(`MeetingDate le ${odataString(filters.dateTo.replaceAll('-', ''))}`);
+  if (filters.type !== undefined) predicates.push(`Type eq ${filters.type}`);
   if (filters.query !== undefined)
     predicates.push(`substringof(${odataString(filters.query)},Text)`);
   const page = await client.collection(
@@ -314,8 +316,8 @@ export async function resolveSubjectBusinesses(
 
 /**
  * The longest prefix of `ids`, at most 50, whose page requests all fit the source's query-string
- * limit, measured at the largest offset a page request can carry. Fifty 19-digit Int64 IDs exceed
- * that limit, so batches are sized by encoded bytes rather than by count.
+ * limit, measured at `MAX_SOURCE_SKIP`, the widest `$skip` a page request sends. Fifty 19-digit
+ * Int64 IDs exceed that limit, so batches are sized by encoded bytes rather than by count.
  */
 function nextSubjectBatch(ids: readonly string[], language: Language): readonly string[] {
   let size = Math.min(SUBJECT_BATCH_MAX_IDS, ids.length);
@@ -324,7 +326,7 @@ function nextSubjectBatch(ids: readonly string[], language: Language): readonly 
       buildODataUrl(
         subjectBusinessQuery(ids.slice(0, count), language),
         SUBJECT_PAGE_ROWS,
-        Number.MAX_SAFE_INTEGER,
+        MAX_SOURCE_SKIP,
       ),
     );
   while (size > 1 && queryBytes(size) > MAX_QUERY_STRING_BYTES) size--;

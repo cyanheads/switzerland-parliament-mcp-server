@@ -102,7 +102,13 @@ export const TranscriptSchema = z
       .optional()
       .describe('Original SpeakerFullName, without reconstructing a missing name.'),
     speakerFunction: z.string().optional().describe('Original speaker function label.'),
-    type: z.number().int().optional().describe('Published open Bulletin passage type code.'),
+    type: z
+      .number()
+      .int()
+      .optional()
+      .describe(
+        'Published open Bulletin passage type code: 1 speech, 2 vote announcement, 3 heading or procedural note.',
+      ),
     councilId: z.string().optional().describe('Published CouncilId.'),
     councilName: z.string().optional().describe('Original council name.'),
     council: z.string().optional().describe('Original MeetingCouncilAbbreviation.'),
@@ -253,6 +259,13 @@ export const TranscriptFiltersSchema = z
     personNumber: z.string().optional().describe('Exact speaker PersonNumber.'),
     sessionId: z.string().optional().describe('Exact source session string.'),
     council: z.enum(['N', 'S']).optional().describe('Normalized council abbreviation.'),
+    type: z
+      .number()
+      .int()
+      .optional()
+      .describe(
+        'Exact passage type code: 1 speech, 2 vote announcement, 3 heading or procedural note.',
+      ),
     dateFrom: z.string().optional().describe('Inclusive meeting-day lower bound.'),
     dateTo: z.string().optional().describe('Inclusive meeting-day upper bound.'),
     query: z

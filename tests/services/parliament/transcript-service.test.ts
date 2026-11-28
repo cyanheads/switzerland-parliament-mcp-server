@@ -181,6 +181,7 @@ describe('transcript relationship service', () => {
       council: 'S',
       dateFrom: '1999-12-01',
       dateTo: '2026-11-19',
+      type: 32_767,
       limit: 100,
       offset: Number.MAX_SAFE_INTEGER,
     });
@@ -191,11 +192,34 @@ describe('transcript relationship service', () => {
     expect(passageQuery?.searchParams.get('$orderby')).toBe(
       'MeetingDate asc,MeetingVerbalixOid asc,IdSubject asc,SortOrder asc,ID asc',
     );
-    expect(passageQuery?.searchParams.get('$skip')).toBe(String(Number.MAX_SAFE_INTEGER));
+    expect(passageQuery?.searchParams.get('$skip')).toBe('2147483647');
     expect(passageQuery?.searchParams.get('$filter')).toContain(
       "MeetingCouncilAbbreviation eq 'S' and MeetingDate ge '19991201' and MeetingDate le '20261119'",
     );
+    expect(passageQuery?.searchParams.get('$filter')).toContain('Type eq 32767');
     expect((passageQuery?.search.length ?? Infinity) - 1).toBeLessThanOrEqual(2048);
+  });
+
+  it('filters a business within the subject cap by type through its one subject read', async () => {
+    const subjects = subjectsFixture(7, true);
+    const result = await runToolContract(searchTranscriptsTool, {
+      businessId: '20991234',
+      type: 3,
+    });
+    expect(result.isError).not.toBe(true);
+    expect(subjectReads().map((url) => url.searchParams.get('$filter'))).toEqual([
+      "Language eq 'DE' and (BusinessNumber eq 20991234)",
+    ]);
+    const passageQuery = callUrls().find((url) => url.pathname === '/odata.svc/Transcript');
+    expect(passageQuery?.searchParams.get('$filter')).toBe(
+      `Language eq 'DE' and ((${subjects.map((row) => `IdSubject eq ${row.IdSubject}L`).join(' or ')}) and Type eq 3)`,
+    );
+    expect(result.structuredContent).toMatchObject({
+      scopeFound: true,
+      returnedCount: 7,
+      effectiveFilters: { businessId: '20991234', type: 3 },
+    });
+    expectVoteParity(result);
   });
 
   it.each([true, false])(
@@ -502,6 +526,71 @@ describe('broad business narrowing', () => {
     expect(callUrls()).toHaveLength(2);
   });
 
+  it.each([
+    {
+      input: { type: 2 },
+      message: 'This business has more than 20 associated debate subjects.',
+      reads: [COMPANY_LAW_SUBJECTS],
+    },
+    {
+      input: { type: 2, dateFrom: '2018-01-01' },
+      message:
+        'This business has more than 20 associated debate subjects, and more than 20 remain after the council, session, and date filters.',
+      reads: [
+        COMPANY_LAW_SUBJECTS,
+        `Language eq 'DE' and (BusinessNumber eq 20160077 and Subjects/Meetings/Date ge datetime'2018-01-01T00:00:00')`,
+      ],
+    },
+  ])(
+    'refuses a broad business that type cannot narrow ($input)',
+    async ({ input, message, reads }) => {
+      companyLawBusiness();
+      const result = await runToolContract(searchTranscriptsTool, {
+        businessId: '20160077',
+        ...input,
+      });
+      expect(result.structuredContent).toMatchObject({
+        error: {
+          code: JsonRpcErrorCode.ValidationError,
+          message,
+          data: {
+            reason: 'business_scope_too_broad',
+            recovery: { hint: expect.stringContaining('section subjects') },
+          },
+        },
+      });
+      expect(subjectReads().map((url) => url.searchParams.get('$filter'))).toEqual(reads);
+      expect(callUrls().some((url) => url.pathname === '/odata.svc/Transcript')).toBe(false);
+    },
+  );
+
+  it('narrows a broad business by its meeting filters only, then filters its passages by type', async () => {
+    companyLawBusiness();
+    const result = await runToolContract(searchTranscriptsTool, {
+      businessId: '20160077',
+      council: 'S',
+      dateFrom: '2020-06-01',
+      dateTo: '2020-06-19',
+      type: 2,
+    });
+    expect(result.isError).not.toBe(true);
+    expect(subjectReads().map((url) => url.searchParams.get('$filter'))).toEqual([
+      COMPANY_LAW_SUBJECTS,
+      "Language eq 'DE' and (BusinessNumber eq 20160077 and Subjects/Meetings/Council eq 2 and Subjects/Meetings/Date ge datetime'2020-06-01T00:00:00' and Subjects/Meetings/Date le datetime'2020-06-19T23:59:59.999')",
+    ]);
+    const subjects = ['48962', '49174', '49178', '49399', '49435'];
+    const passageQuery = callUrls().find((url) => url.pathname === '/odata.svc/Transcript');
+    expect(passageQuery?.searchParams.get('$filter')).toBe(
+      `Language eq 'DE' and ((${subjects.map((id) => `IdSubject eq ${id}L`).join(' or ')}) and MeetingCouncilAbbreviation eq 'S' and MeetingDate ge '20200601' and MeetingDate le '20200619' and Type eq 2)`,
+    );
+    expect(result.structuredContent).toMatchObject({
+      scopeFound: true,
+      returnedCount: subjects.length,
+      effectiveFilters: { businessId: '20160077', council: 'S', type: 2 },
+    });
+    expectVoteParity(result);
+  });
+
   it('answers a business narrowed to no subject as a no-match, without a passage query', async () => {
     companyLawBusiness();
     const result = await runToolContract(searchTranscriptsTool, {
@@ -703,6 +792,34 @@ describe('subject business lookup', () => {
     ]);
     for (const url of urls) expect(url.search.length - 1).toBeLessThanOrEqual(2048);
   });
+
+  it.each([
+    // After 47 maximum-width IDs, two five-digit IDs fit at $skip=2147483647 (2044 bytes).
+    { tail: ['10000', '10001', '10002'], batches: [49, 1] },
+    // A ten-digit second ID needs 2049 bytes there, though only 2043 at $skip=1000.
+    { tail: ['10000', '1000000000', '10002'], batches: [48, 2] },
+  ])(
+    'sizes batches $batches to fit at the largest skip the source accepts',
+    async ({ tail, batches }) => {
+      const ids = [
+        ...Array.from({ length: 47 }, (_, i) => String(9_223_372_036_854_775_807n - BigInt(i))),
+        ...tail,
+      ];
+      http = parliamentHttp((request) => subjectBusinessPage(new URL(request.url), []));
+      const { result } = await lookup(ids);
+      expect(result.status).toBe('resolved');
+      const urls = lookupCalls();
+      expect(urls.map(requestedSubjects)).toEqual([
+        ids.slice(0, batches[0]),
+        ids.slice(batches[0]),
+      ]);
+      for (const url of urls) {
+        const widest = new URL(url);
+        widest.searchParams.set('$skip', '2147483647');
+        expect(widest.search.length - 1).toBeLessThanOrEqual(2048);
+      }
+    },
+  );
 
   it('drains every mapping of a batch beyond one 1000-row source page', async () => {
     const ids = Array.from({ length: 50 }, (_, i) => String(300_000 + i));

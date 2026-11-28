@@ -143,7 +143,7 @@ const EnrichmentSchema = z.object({
 /** Read original debate text in both councils through exact passage or bounded search scopes. */
 export const searchTranscriptsTool = tool('chparl_search_transcripts', {
   description:
-    'Find Amtliches Bulletin passages by business, debate subject, speaker, session, council, or inclusive meeting dates. Supply at least a business, subject, speaker, session, or date bound. A text substring query additionally requires sessionId or a closed date range of at most 31 calendar days. Searches return metadata by default; includeText returns whole original passages, and an exact transcriptId defaults to full text. Metadata language never translates the speaker text; missing LanguageOfText remains unknown. Business searches cover every associated subject up to 20; a business with more is searched when council, sessionId, or date bounds leave at most 20 of its subjects, and otherwise requires selecting subjectId through chparl_get_business section subjects. subjectBusinesses lists the businesses published for each delivered subjectId; pass a subjectBusinesses[].businesses[].businessId to chparl_get_business or chparl_get_votes. Searches run in debate order, oldest first: meeting day, sitting, debate subject, then speaking order (sortOrder) within the subject. Follow nextOffset with unchanged filters.',
+    'Find Amtliches Bulletin passages by business, debate subject, speaker, session, council, passage type, or inclusive meeting dates. Supply at least a business, subject, speaker, session, or date bound. A text substring query additionally requires sessionId or a closed date range of at most 31 calendar days. Searches return metadata by default; includeText returns whole original passages, and an exact transcriptId defaults to full text. Metadata language never translates the speaker text; missing LanguageOfText remains unknown. Business searches cover every associated subject up to 20; a business with more is searched when council, sessionId, or date bounds leave at most 20 of its subjects, and otherwise requires selecting subjectId through chparl_get_business section subjects. subjectBusinesses lists the businesses published for each delivered subjectId; pass a subjectBusinesses[].businesses[].businessId to chparl_get_business or chparl_get_votes. Searches run in debate order, oldest first: meeting day, sitting, debate subject, then speaking order (sortOrder) within the subject. Follow nextOffset with unchanged filters.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
     language: LanguageSchema.describe(
@@ -167,6 +167,15 @@ export const searchTranscriptsTool = tool('chparl_search_transcripts', {
     council: MemberCouncilInputSchema.describe(
       'N or S; exact German, French, and Italian council names are also accepted.',
     ),
+    type: z
+      .number()
+      .int()
+      .min(1)
+      .max(32_767)
+      .optional()
+      .describe(
+        'Passage type code: 1 speech, 2 vote announcement, 3 heading or procedural note. Narrows a search; like council, it does not satisfy the scope requirement. Types 2 and 3 carry no speaker, so with personNumber they match nothing.',
+      ),
     dateFrom: optionalString(IsoDaySchema).describe(
       'Inclusive meeting-day lower bound, YYYY-MM-DD.',
     ),
@@ -228,7 +237,7 @@ export const searchTranscriptsTool = tool('chparl_search_transcripts', {
     {
       reason: 'incompatible_fields',
       code: JsonRpcErrorCode.ValidationError,
-      when: 'Business and subject are combined, an exact passage ID is combined with search filters or paging, or dateFrom is after dateTo.',
+      when: 'Business and subject are combined, an exact passage ID is combined with a search filter such as type, or with paging, or dateFrom is after dateTo.',
       recovery:
         'For an exact passage, keep only transcriptId, language, and includeText; for searches, omit transcriptId, choose at most one of businessId and subjectId, and use ascending date bounds.',
     },
@@ -267,6 +276,7 @@ export const searchTranscriptsTool = tool('chparl_search_transcripts', {
         input.personNumber,
         input.sessionId,
         input.council,
+        input.type,
         input.dateFrom,
         input.dateTo,
         input.query,

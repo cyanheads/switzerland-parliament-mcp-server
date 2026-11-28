@@ -3,10 +3,12 @@
  * @module tests/mcp-server/tools/transcripts.test
  */
 
+import { z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { searchTranscriptsTool } from '@/mcp-server/tools/definitions/search-transcripts.tool.js';
+import { TranscriptSchema } from '@/services/parliament/transcript-model.js';
 import {
   decodeParliamentMarkdown,
   parliamentHttp,
@@ -411,10 +413,13 @@ describe('chparl_search_transcripts', () => {
   it.each([
     [{}, 'search_scope_required'],
     [{ council: 'N' }, 'search_scope_required'],
+    [{ type: 2 }, 'search_scope_required'],
+    [{ council: 'S', type: 2 }, 'search_scope_required'],
     [{ query: 'text', subjectId }, 'text_scope_required'],
     [{ query: 'text', dateFrom: '2026-10-01' }, 'text_scope_required'],
     [{ query: 'text', dateFrom: '2026-10-01', dateTo: '2026-11-01' }, 'text_scope_required'],
     [{ businessId: '20991234', subjectId }, 'incompatible_fields'],
+    [{ transcriptId, type: 2 }, 'incompatible_fields'],
     ...[
       'subjectId',
       'businessId',
@@ -469,6 +474,9 @@ describe('chparl_search_transcripts', () => {
     { sessionId: '50', offset: -1 },
     { sessionId: '50', offset: Number.MAX_SAFE_INTEGER + 1 },
     { sessionId: '50', dateFrom: '2026-02-30' },
+    { sessionId: '50', type: 0 },
+    { sessionId: '50', type: 32_768 },
+    { sessionId: '50', type: 1.5 },
   ])('rejects invalid boundaries before I/O (%o)', async (input) => {
     const result = await runToolContract(searchTranscriptsTool, input);
     expect(result.structuredContent).toMatchObject({
@@ -1003,5 +1011,220 @@ describe('chparl_search_transcripts subjectBusinesses', () => {
     expect(lookupUrls().map(requestedSubjects)).toEqual([['50854']]);
     expect(resultBytes(result)).toBeGreaterThan(24_000);
     expectVoteParity(result);
+  });
+});
+
+/**
+ * A Ständerat session in debate order without debate subjects: every fourth passage is a vote
+ * announcement (type 2) and every 50th otherwise a heading (type 3); neither carries a speaker.
+ */
+const sessionPassages = Array.from({ length: 900 }, (_, i) => {
+  const type = i % 4 === 3 ? 2 : i % 50 === 0 ? 3 : 1;
+  return {
+    ID: String(364_000 + i),
+    Language: 'DE',
+    Type: type,
+    MeetingCouncilAbbreviation: 'S',
+    IdSession: '5211',
+    ...(type === 1 && { PersonNumber: 4000 + (i % 7) }),
+    ...(type === 2 && {
+      VoteId: String(30_000 + i),
+      VoteBusinessNumber: 20_250_000 + i,
+      VoteBusinessShortNumber: `25.${String(i).padStart(3, '0')}`,
+    }),
+  };
+});
+
+/** Answer passage pages from `passages`, applying the request's Type and PersonNumber predicates. */
+function servePassages(passages: readonly (typeof sessionPassages)[number][]) {
+  http.reset();
+  http.route({
+    match: () => true,
+    respond: (request) => {
+      const url = new URL(request.url);
+      if (url.pathname !== '/odata.svc/Transcript')
+        throw new Error(`Unexpected path ${url.pathname}`);
+      const filter = url.searchParams.get('$filter') ?? '';
+      const type = /\bType eq (\d+)/.exec(filter)?.[1];
+      const person = /\bPersonNumber eq (\d+)/.exec(filter)?.[1];
+      const matching = passages.filter(
+        (row) =>
+          (type === undefined || String(row.Type) === type) &&
+          (person === undefined || String(row.PersonNumber) === person),
+      );
+      const offset = Number(url.searchParams.get('$skip'));
+      const top = Number(url.searchParams.get('$top'));
+      return Response.json({
+        d: { results: matching.slice(offset, offset + top), __count: String(matching.length) },
+      });
+    },
+  });
+}
+
+function passageRequests(): string[][] {
+  return http.calls.map((call) => {
+    const url = new URL(call.request.url);
+    return ['$filter', '$skip', '$top'].map((key) => url.searchParams.get(key) ?? '');
+  });
+}
+
+describe('chparl_search_transcripts type', () => {
+  it('declares an Int16-range integer whose input and output descriptions name the source codes', () => {
+    expect(z.toJSONSchema(searchTranscriptsTool.input).properties?.type).toMatchObject({
+      type: 'integer',
+      minimum: 1,
+      maximum: 32_767,
+    });
+    for (const description of [
+      searchTranscriptsTool.input.shape.type.description,
+      TranscriptSchema.shape.type.description,
+    ])
+      for (const code of ['1 speech', '2 vote announcement', '3 heading or procedural note'])
+        expect(description).toContain(code);
+    expect(searchTranscriptsTool.input.shape.type.description).toContain('no speaker');
+  });
+
+  it('pages the vote announcements of a session and council in debate order to past the end', async () => {
+    servePassages(sessionPassages);
+    const announcements = sessionPassages.filter((row) => row.Type === 2);
+    expect(announcements).toHaveLength(225);
+    const scope = { sessionId: '5211', council: 'S', type: 2 };
+    const walk = [];
+    for (const paging of [
+      { limit: 10_000 },
+      { limit: 100, offset: 100 },
+      { limit: 100, offset: 200 },
+      { offset: 225 },
+    ])
+      walk.push(await runToolContract(searchTranscriptsTool, { ...scope, ...paging }));
+    const filter =
+      "Language eq 'DE' and (IdSession eq '5211' and MeetingCouncilAbbreviation eq 'S' and Type eq 2)";
+    expect(passageRequests()).toEqual([
+      [filter, '0', '100'],
+      [filter, '100', '100'],
+      [filter, '200', '100'],
+      [filter, '225', '20'],
+    ]);
+    const pages = walk.map((result) => WireSchema.parse(result.structuredContent));
+    expect(pages.map((page) => page.transcripts.map((passage) => passage.transcriptId))).toEqual([
+      announcements.slice(0, 100).map((row) => row.ID),
+      announcements.slice(100, 200).map((row) => row.ID),
+      announcements.slice(200).map((row) => row.ID),
+      [],
+    ]);
+    expect(pages[1]?.transcripts[0]).toEqual({
+      transcriptId: '364403',
+      metadataLanguage: 'de',
+      sourceUrl:
+        "https://ws.parlament.ch/odata.svc/Transcript(ID=364403L,Language='DE')?$format=json",
+      type: 2,
+      council: 'S',
+      sessionId: '5211',
+      voteId: '30403',
+      businessId: '20250403',
+      businessShortNumber: '25.403',
+    });
+    expect(walk[0]?.structuredContent).toMatchObject({
+      returnedCount: 100,
+      effectiveLimit: 100,
+      totalCount: 225,
+      hasMore: true,
+      nextOffset: 100,
+      notice: expect.stringContaining('clamped to 100'),
+    });
+    expect(walk[1]?.structuredContent).toMatchObject({
+      returnedCount: 100,
+      totalCount: 225,
+      hasMore: true,
+      nextOffset: 200,
+    });
+    expect(walk[2]?.structuredContent).toMatchObject({
+      returnedCount: 25,
+      totalCount: 225,
+      hasMore: false,
+    });
+    expect(walk[3]?.structuredContent).toMatchObject({
+      returnedCount: 0,
+      totalCount: 225,
+      hasMore: false,
+      notice: expect.stringContaining('offset:0'),
+    });
+    for (const result of [walk[2], walk[3]])
+      expect(result?.structuredContent).not.toHaveProperty('nextOffset');
+    for (const [i, result] of walk.entries()) {
+      expect(pages[i]?.effectiveFilters).toMatchObject({
+        sessionId: '5211',
+        council: 'S',
+        type: 2,
+      });
+      expect(decodeParliamentMarkdown(textContent(result)).strings).toContain(
+        'effectiveFilters.type: 2',
+      );
+      expectVoteParity(result);
+    }
+  });
+
+  it('conjoins type with a subject, speaker, session, council, dates, and text query', async () => {
+    const result = await runToolContract(searchTranscriptsTool, {
+      subjectId,
+      personNumber: '1001',
+      sessionId: '50',
+      council: 'N',
+      dateFrom: '2026-10-01',
+      dateTo: '2026-10-31',
+      query: 'Abstimmung',
+      type: 1,
+    });
+    expect(result.isError).not.toBe(true);
+    expect(new URL(http.calls[0]?.request.url ?? '').searchParams.get('$filter')).toBe(
+      "Language eq 'DE' and ((IdSubject eq 9007199254740995L) and PersonNumber eq 1001 and IdSession eq '50' and MeetingCouncilAbbreviation eq 'N' and MeetingDate ge '20261001' and MeetingDate le '20261031' and Type eq 1 and substringof('Abstimmung',Text))",
+    );
+    expect(WireSchema.parse(result.structuredContent).effectiveFilters).toMatchObject({
+      subjectId,
+      personNumber: '1001',
+      type: 1,
+      query: 'Abstimmung',
+    });
+    expectVoteParity(result);
+  });
+
+  it('finds no vote announcement for a speaker, whose speeches type 1 selects', async () => {
+    servePassages(sessionPassages);
+    const announcements = await runToolContract(searchTranscriptsTool, {
+      personNumber: '4001',
+      type: 2,
+    });
+    const speeches = await runToolContract(searchTranscriptsTool, {
+      personNumber: '4001',
+      type: 1,
+      limit: 100,
+    });
+    const unfiltered = await runToolContract(searchTranscriptsTool, {
+      personNumber: '4001',
+      limit: 100,
+    });
+    expect(passageRequests().map(([filter]) => filter)).toEqual([
+      "Language eq 'DE' and (PersonNumber eq 4001 and Type eq 2)",
+      "Language eq 'DE' and (PersonNumber eq 4001 and Type eq 1)",
+      "Language eq 'DE' and (PersonNumber eq 4001)",
+    ]);
+    expect(announcements.structuredContent).toMatchObject({
+      transcripts: [],
+      returnedCount: 0,
+      totalCount: 0,
+      hasMore: false,
+      effectiveFilters: { personNumber: '4001', type: 2 },
+    });
+    expect(textContent(announcements)).toContain('No Bulletin passages matched');
+    const speakerRows = sessionPassages.filter((row) => row.PersonNumber === 4001);
+    expect(
+      searchTranscriptsTool.output
+        .parse(speeches.structuredContent)
+        .transcripts.map((passage) => [passage.transcriptId, passage.type]),
+    ).toEqual(speakerRows.map((row) => [row.ID, 1]));
+    expect(speeches.structuredContent).toMatchObject({ totalCount: speakerRows.length });
+    expect(unfiltered.structuredContent).not.toHaveProperty('effectiveFilters.type');
+    expectVoteParity(announcements);
+    expectVoteParity(speeches);
   });
 });
