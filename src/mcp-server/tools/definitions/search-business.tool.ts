@@ -48,15 +48,24 @@ const EnrichmentSchema = z.object({
   nextCursor: z
     .string()
     .optional()
-    .describe('Continue after the smallest delivered business ID using identical filters.'),
-  hasMore: z.boolean().describe('Whether older matching businesses remain.'),
-  notice: z.string().optional().describe('Combined clamp, short-page, or empty-result guidance.'),
+    .describe(
+      'Continue below the smallest delivered business ID, or below the lowest business ID an author search reached within its time limit, using identical filters.',
+    ),
+  hasMore: z
+    .boolean()
+    .describe(
+      'Whether older matching businesses remain; after an author search stopped by its time limit, whether older business is still unsearched.',
+    ),
+  notice: z
+    .string()
+    .optional()
+    .describe('Combined clamp, short-page, stopped author search, or empty-result guidance.'),
 });
 
 /** Find business items while keeping committee role counts distinct from business counts. */
 export const searchBusinessTool = tool('chparl_search_business', {
   description:
-    "Search Swiss parliamentary business by title substring, published submitter label, type, current status, submission session, inclusive submission dates, committee role, a member's own roles (personNumber, optionally one role such as author or cosignatory), or topic tag (tagId; without committeeId or personNumber it needs a submission-date window of at most 366 days). Use chparl_list_reference to resolve codes and chparl_get_business to read a returned businessId. Follow nextCursor with unchanged filters; newest canonical business IDs appear first. Author searches omit the business total. Committee searches, and personNumber searches without role, page role candidates and may return short pages without a distinct business total; a personNumber search with one role reports an exact total. Metadata labels remain in de, fr, or it without translation fallback.",
+    "Search Swiss parliamentary business by title substring, published submitter label, type, current status, submission session, inclusive submission dates, committee role, a member's own roles (personNumber, optionally one role such as author or cosignatory), or topic tag (tagId; without committeeId or personNumber it needs a submission-date window of at most 366 days). Use chparl_list_reference to resolve codes and chparl_get_business to read a returned businessId. Follow nextCursor with unchanged filters; newest canonical business IDs appear first. Author searches omit the business total and search newest first within a time limit, so a page can be short or empty with hasMore true; its notice names the lowest business ID searched, and nextCursor continues below it, or submittedFrom and submittedTo narrow the search to a period. Committee searches, and personNumber searches without role, page role candidates and may return short pages without a distinct business total; a personNumber search with one role reports an exact total. Metadata labels remain in de, fr, or it without translation fallback.",
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
     language: LanguageSchema.describe('Metadata language: de (default), fr, or it.'),
@@ -64,7 +73,7 @@ export const searchBusinessTool = tool('chparl_search_business', {
       'One title substring, preserving punctuation and diacritics.',
     ),
     author: optionalString(z.string()).describe(
-      'Substring of the published submitter label, not every co-signatory.',
+      'Substring of the published submitter label, not every co-signatory. Searched newest first within a time limit: a rare or absent label can return short or empty pages with hasMore true, so follow nextCursor or add submittedFrom and submittedTo.',
     ),
     typeId: optionalString(Int32IdSchema).describe(
       'Business type code from chparl_list_reference topic business_types.',
@@ -100,7 +109,7 @@ export const searchBusinessTool = tool('chparl_search_business', {
       .max(10_000)
       .default(20)
       .describe(
-        'Page request, default 20; clamped to 100. Committee pages, and personNumber pages without role, count candidate roles and return each business once, so they may hold fewer businesses.',
+        'Page request, default 20; clamped to 100. Committee pages, and personNumber pages without role, count candidate roles and return each business once, so they may hold fewer businesses. Author pages hold fewer, or none, when the search reaches its time limit first.',
       ),
     cursor: optionalString(z.string()).describe(
       'Opaque nextCursor from a previous call with identical filters; omit to start.',
@@ -190,8 +199,12 @@ export const searchBusinessTool = tool('chparl_search_business', {
     return withWorkflow(ctx, async (workflow) => {
       const result = await searchBusiness(filters, workflow);
       const businesses = result.items;
-      const last = businesses.at(-1);
-      const hasMore = last !== undefined && result.hasMore;
+      const stoppedAt = result.resumeBelowId;
+      const resumeBelow = stoppedAt ?? businesses.at(-1)?.businessId;
+      const nextCursor =
+        result.hasMore && resumeBelow !== undefined
+          ? createBusinessCursor(filters, resumeBelow)
+          : undefined;
       const notice = joinNotices(
         clampNotice(input.limit, filters.limit),
         filters.committeeId !== undefined &&
@@ -199,7 +212,10 @@ export const searchBusinessTool = tool('chparl_search_business', {
         filters.personNumber !== undefined &&
           filters.role === undefined &&
           "Pages without role examine at most the effective limit of this member's role rows and return each business once. Pages can be short; a distinct business total is unavailable. A single role reports an exact total.",
+        stoppedAt !== undefined &&
+          `This author search covered business IDs down to ${stoppedAt} within its time limit; older business is not yet searched. Follow nextCursor to continue below ${stoppedAt}, or ${filters.submittedFrom === undefined && filters.submittedTo === undefined ? 'add submittedFrom and submittedTo to search a narrower period' : 'narrow submittedFrom and submittedTo to a shorter period'}.`,
         businesses.length === 0 &&
+          stoppedAt === undefined &&
           (filters.cursor
             ? 'No business remains after this cursor. Start chparl_search_business without cursor to repeat the search.'
             : 'No parliamentary business matched these filters. Use chparl_list_reference with topic business_types, statuses, sessions, committees, or tags to verify codes, or broaden chparl_search_business.'),
@@ -209,8 +225,8 @@ export const searchBusinessTool = tool('chparl_search_business', {
         returnedCount: businesses.length,
         effectiveLimit: filters.limit,
         ...(result.totalCount !== undefined && { totalCount: result.totalCount }),
-        ...(hasMore && { nextCursor: createBusinessCursor(filters, last.businessId) }),
-        hasMore,
+        ...(nextCursor !== undefined && { nextCursor }),
+        hasMore: nextCursor !== undefined,
         ...(notice !== undefined && { notice }),
       });
       return { businesses, provenance: provenance(workflow.sources) };

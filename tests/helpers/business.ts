@@ -76,3 +76,110 @@ export function expectBusinessParity(result: {
   visit(result.structuredContent);
   return decoded;
 }
+
+/** One business of a synthetic author-scan corpus: whether the author matches it, and its scan cost. */
+export interface ScanBusiness {
+  readonly costMs?: number;
+  readonly id: number;
+  readonly match?: boolean;
+}
+
+/** One author-scan request the fake source received, with its ID bounds and fake-clock times. */
+export interface ScanRequest {
+  readonly hi: number | undefined;
+  readonly lo: number | undefined;
+  outcome?: 'answered' | 'aborted';
+  settledAt?: number;
+  readonly startedAt: number;
+  readonly top: number;
+}
+
+/** `perYear` businesses numbered `Y0001` upward in every year block from `from` to `to`. */
+export function yearBlocks(
+  from: number,
+  to: number,
+  perYear: number,
+  business: (id: number) => Omit<ScanBusiness, 'id'> = () => ({}),
+): ScanBusiness[] {
+  const corpus: ScanBusiness[] = [];
+  for (let year = from; year <= to; year++)
+    for (let index = 1; index <= perYear; index++) {
+      const id = year * 10_000 + index;
+      corpus.push({ id, ...business(id) });
+    }
+  return corpus;
+}
+
+/** One summary hydration the fake author source received: the business IDs it asked for. */
+export interface HydrationRequest {
+  readonly ids: readonly number[];
+  readonly startedAt: number;
+}
+
+/**
+ * A fake Business source for author scans, answering as the source does: the `ID`/`Language` rows
+ * of the matches inside a request's `ID ge` and `ID lt` bounds, newest first, stopping at `$top`,
+ * after the fake-clock time its scan costs (`baseMs` plus every visited business's `costMs`). An
+ * `ID eq` hydration request gets the full synthetic summary of each requested business still in
+ * the corpus after `baseMs`, and is recorded in `hydrations`, apart from the scans in `requests`.
+ * An abort rejects either response. The corpus is read per request, so a test can delete from it
+ * between calls.
+ */
+export function authorScanSource(corpus: readonly ScanBusiness[], baseMs = 0) {
+  const requests: ScanRequest[] = [];
+  const hydrations: HydrationRequest[] = [];
+  const answer = (request: Request, body: unknown, costMs: number, entry?: ScanRequest) =>
+    new Promise<Response>((resolve, reject) => {
+      const settle = (outcome: 'answered' | 'aborted') => {
+        if (!entry) return;
+        entry.settledAt = performance.now();
+        entry.outcome = outcome;
+      };
+      const timer = setTimeout(() => {
+        settle('answered');
+        resolve(Response.json(body));
+      }, costMs);
+      request.signal.addEventListener(
+        'abort',
+        () => {
+          clearTimeout(timer);
+          settle('aborted');
+          reject(request.signal.reason);
+        },
+        { once: true },
+      );
+    });
+  const respond = (request: Request): Promise<Response> => {
+    const url = new URL(request.url);
+    const filter = url.searchParams.get('$filter') ?? '';
+    const requested = [...filter.matchAll(/\bID eq (\d+)/g)].map((match) => Number(match[1]));
+    if (requested.length > 0) {
+      hydrations.push({ ids: requested, startedAt: performance.now() });
+      const present = new Set(corpus.map((business) => business.id));
+      const rows = requested.filter((id) => present.has(id)).map((ID) => ({ ...businessRow, ID }));
+      return answer(request, { d: rows }, baseMs);
+    }
+    const bound = (pattern: RegExp) => {
+      const value = pattern.exec(filter)?.[1];
+      return value === undefined ? undefined : Number(value);
+    };
+    const entry: ScanRequest = {
+      lo: bound(/\bID ge (\d+)/),
+      hi: bound(/\bID lt (\d+)/),
+      top: Number(url.searchParams.get('$top')),
+      startedAt: performance.now(),
+    };
+    requests.push(entry);
+    let costMs = baseMs;
+    const rows: { ID: number; Language: string }[] = [];
+    for (const business of [...corpus].sort((a, b) => b.id - a.id)) {
+      if (entry.hi !== undefined && business.id >= entry.hi) continue;
+      if (entry.lo !== undefined && business.id < entry.lo) break;
+      costMs += business.costMs ?? 0;
+      if (business.match) rows.push({ ID: business.id, Language: 'DE' });
+      if (rows.length === entry.top) break;
+    }
+    return answer(request, { d: rows }, costMs, entry);
+  };
+  return { hydrations, requests, respond };
+}

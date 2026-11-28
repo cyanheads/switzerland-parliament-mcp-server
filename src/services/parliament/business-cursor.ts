@@ -95,7 +95,10 @@ export function readBusinessCursor(filters: BusinessSearchFilters): string | und
   return parsed.data.lastBusinessId;
 }
 
-/** Continue after the smallest business ID actually delivered, independent of role duplicates. */
+/**
+ * Continue below `lastBusinessId`: the smallest business ID actually delivered, independent of role
+ * duplicates, or the lowest ID an author scan searched before it stopped on time.
+ */
 export function createBusinessCursor(
   filters: BusinessSearchFilters,
   lastBusinessId: string,

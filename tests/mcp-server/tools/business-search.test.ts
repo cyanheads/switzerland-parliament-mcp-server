@@ -4,14 +4,20 @@
  */
 
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
-import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
+import { createMockContext, runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { searchBusinessTool } from '@/mcp-server/tools/definitions/search-business.tool.js';
+import { BusinessSearchFiltersSchema } from '@/services/parliament/business-model.js';
+import { searchBusiness } from '@/services/parliament/business-service.js';
 import {
+  authorScanSource,
   businessNextCursor,
   businessRow,
   businessSummary,
   expectBusinessParity,
+  type ScanBusiness,
+  type ScanRequest,
+  yearBlocks,
 } from '../../helpers/business.js';
 import { parliamentHttp, textContent } from '../../helpers/parliament.js';
 
@@ -29,6 +35,18 @@ afterEach(() => {
 function serve(body: unknown) {
   http.reset();
   http.route({ match: () => true, respond: () => Response.json(body) });
+}
+
+/** Route every request to an author-scan fake source. */
+function serveScan(source: ReturnType<typeof authorScanSource>) {
+  http.reset();
+  http.route({ match: () => true, respond: source.respond });
+}
+
+/** Author searches never send `$inlinecount`, on a scan or a hydration. */
+function expectNoInlineCount() {
+  for (const { request } of http.calls)
+    expect(new URL(request.url).searchParams.has('$inlinecount')).toBe(false);
 }
 
 const conjunction = {
@@ -109,6 +127,13 @@ function tagFilterMatches(filter: string, tags: string | undefined): boolean {
   return tags !== undefined && tests.some((test) => test(tags));
 }
 
+/** URLs of the requests that scan for matches, leaving out `ID eq` summary hydrations. */
+function authorScans() {
+  return http.calls
+    .map(({ request }) => new URL(request.url))
+    .filter((url) => !/\bID eq \d/.test(url.searchParams.get('$filter') ?? ''));
+}
+
 /** Path, filter, count option, and page size of every Parliament request, in order. */
 function requestShapes() {
   return http.calls.map(({ request }) => {
@@ -128,16 +153,8 @@ describe('chparl_search_business', () => {
       ...businessRow,
       ID: 20991234 - index,
     }));
-    http.reset();
-    http.route({
-      match: () => true,
-      respond: (request) => {
-        const url = new URL(request.url);
-        const top = Number(url.searchParams.get('$top'));
-        const skip = Number(url.searchParams.get('$skip'));
-        return Response.json({ d: rows.slice(skip, skip + top) });
-      },
-    });
+    const source = authorScanSource(rows.map((row) => ({ id: row.ID, match: true })));
+    serveScan(source);
     const result = await runToolContract(searchBusinessTool, { author: 'Maillard', limit: 2 });
     expect(result.isError).not.toBe(true);
     expect(result.structuredContent).toMatchObject({
@@ -147,31 +164,27 @@ describe('chparl_search_business', () => {
     });
     expect(result.structuredContent).not.toHaveProperty('totalCount');
     if (size <= 2) expect(result.structuredContent).not.toHaveProperty('nextCursor');
-    expect(http.calls).toHaveLength(1);
+    // A full page fills in its first range; a short one scans on to the oldest business.
+    if (size > 2) expect(source.requests).toHaveLength(1);
+    else expect(source.requests.at(-1)?.lo).toBeUndefined();
+    // Only the delivered businesses are hydrated, never the lookahead row.
+    expect(source.hydrations.map(({ ids }) => ids)).toEqual(
+      size > 0 ? [rows.slice(0, 2).map((row) => row.ID)] : [],
+    );
     const url = new URL(http.calls[0]?.request.url ?? '');
-    expect(url.searchParams.has('$inlinecount')).toBe(false);
     expect(url.searchParams.get('$top')).toBe('3');
+    expectNoInlineCount();
     expectBusinessParity(result);
   });
 
   it('drains count-free author cursors without recounting, including a full tail and past-end', async () => {
-    const rows = [20991234, 20991233, 20991232, 20991231].map((ID) => ({ ...businessRow, ID }));
-    http.reset();
-    http.route({
-      match: () => true,
-      respond: (request) => {
-        const url = new URL(request.url);
-        const after = /ID lt (\d+)/.exec(url.searchParams.get('$filter') ?? '')?.[1];
-        const selected = rows.filter((item) => after === undefined || item.ID < Number(after));
-        const skip = Number(url.searchParams.get('$skip'));
-        return Response.json({
-          d: selected.slice(skip, skip + Number(url.searchParams.get('$top'))),
-        });
-      },
-    });
+    const corpus = [20991234, 20991233, 20991232, 20991231].map((id) => ({ id, match: true }));
+    const source = authorScanSource(corpus);
+    serveScan(source);
     const input = { ...conjunction, limit: 2 };
     const first = await runToolContract(searchBusinessTool, input);
     const firstCursor = businessNextCursor(first);
+    const secondStart = http.calls.length;
     const second = await runToolContract(searchBusinessTool, { ...input, cursor: firstCursor });
     expect(second.structuredContent).toMatchObject({
       businesses: [{ businessId: '20991232' }, { businessId: '20991231' }],
@@ -180,22 +193,32 @@ describe('chparl_search_business', () => {
     expect(second.structuredContent).not.toHaveProperty('nextCursor');
     expect(second.structuredContent).not.toHaveProperty('totalCount');
     // The cursor is filter-bound but can outlive source deletions.
-    rows.length = 0;
+    corpus.length = 0;
+    const pastStart = http.calls.length;
     const past = await runToolContract(searchBusinessTool, { ...input, cursor: firstCursor });
     expect(past.structuredContent).toMatchObject({ businesses: [], hasMore: false });
     expect(past.structuredContent).not.toHaveProperty('nextCursor');
     expect(past.structuredContent).not.toHaveProperty('totalCount');
     expect(textContent(past)).toContain('No business remains after this cursor');
-    expect(http.calls).toHaveLength(3);
+    // The first page filled in one range and hydrated its two businesses; the emptied source left
+    // the past-end call nothing to hydrate.
+    expect(secondStart).toBe(2);
+    expect(source.hydrations.map(({ ids }) => ids)).toEqual([
+      [20991234, 20991233],
+      [20991232, 20991231],
+    ]);
     for (const { request } of http.calls) {
       const url = new URL(request.url);
       expect(url.searchParams.has('$inlinecount')).toBe(false);
-      expect(url.searchParams.get('$top')).toBe('3');
-      expect(url.searchParams.get('$filter')).toContain(clauses);
       expect(url.searchParams.get('$orderby')).toBe('ID desc');
     }
-    expect(new URL(http.calls[1]?.request.url ?? '').searchParams.get('$filter')).toBe(
-      `Language eq 'DE' and (${clauses} and ID lt 20991233)`,
+    const scans = authorScans();
+    expect(scans).toHaveLength(source.requests.length);
+    for (const url of scans) expect(url.searchParams.get('$filter')).toContain(clauses);
+    for (const start of [0, secondStart, pastStart])
+      expect(new URL(http.calls[start]?.request.url ?? '').searchParams.get('$top')).toBe('3');
+    expect(new URL(http.calls[secondStart]?.request.url ?? '').searchParams.get('$filter')).toBe(
+      `Language eq 'DE' and (${clauses} and ID ge 20990000 and ID lt 20991233)`,
     );
     for (const result of [first, second, past]) expectBusinessParity(result);
   });
@@ -206,12 +229,17 @@ describe('chparl_search_business', () => {
       match: () => true,
       respond: (request) => {
         const url = new URL(request.url);
+        const requested = [
+          ...(url.searchParams.get('$filter') ?? '').matchAll(/\bID eq (\d+)/g),
+        ].map((match) => Number(match[1]));
+        if (requested.length > 0)
+          return Response.json({ d: requested.map((ID) => ({ ...businessRow, ID })) });
         const skip = Number(url.searchParams.get('$skip'));
         const next = new URL(url);
         next.searchParams.set('$skip', String(skip + 1));
         return Response.json({
           d: {
-            results: [{ ...businessRow, ID: 20991234 - skip }],
+            results: [{ ID: 20991234 - skip, Language: 'DE' }],
             ...(skip < 2 && { __next: next.href }),
           },
         });
@@ -228,10 +256,12 @@ describe('chparl_search_business', () => {
           { url: expect.stringContaining('%24skip=0') },
           { url: expect.stringContaining('%24skip=1') },
           { url: expect.stringContaining('%24skip=2') },
+          { url: expect.stringContaining('ID+eq+20991234+or+ID+eq+20991233') },
         ],
       },
     });
     expect(result.structuredContent).not.toHaveProperty('totalCount');
+    // Three continuation reads of one range, then one hydration of the two delivered businesses.
     expect(
       http.calls.map(({ request }) => {
         const url = new URL(request.url);
@@ -245,6 +275,7 @@ describe('chparl_search_business', () => {
       ['0', '3', false],
       ['1', '2', false],
       ['2', '1', false],
+      ['0', '2', false],
     ]);
     expect(
       JSON.parse(Buffer.from(businessNextCursor(result), 'base64url').toString()),
@@ -265,15 +296,32 @@ describe('chparl_search_business', () => {
       match: () => true,
       respond: (request) => {
         const url = new URL(request.url);
-        const after = /ID lt (\d+)/.exec(url.searchParams.get('$filter') ?? '')?.[1];
-        const selected = rows.filter((item) => after === undefined || item.ID < Number(after));
-        return Response.json({ d: selected.slice(0, Number(url.searchParams.get('$top'))) });
+        const filter = url.searchParams.get('$filter') ?? '';
+        const requested = new Set(
+          [...filter.matchAll(/\bID eq (\d+)/g)].map((match) => Number(match[1])),
+        );
+        if (requested.size > 0)
+          return Response.json({ d: rows.filter((item) => requested.has(item.ID)) });
+        const after = /\bID lt (\d+)/.exec(filter)?.[1];
+        const from = /\bID ge (\d+)/.exec(filter)?.[1];
+        const selected = rows.filter(
+          (item) =>
+            (after === undefined || item.ID < Number(after)) &&
+            (from === undefined || item.ID >= Number(from)),
+        );
+        return Response.json({
+          d: selected
+            .slice(0, Number(url.searchParams.get('$top')))
+            .map(({ ID, Language }) => ({ ID, Language })),
+        });
       },
     });
     const collected: string[] = [];
     const pageSizes: number[] = [];
+    const pageStarts: number[] = [];
     let cursor: string | undefined;
     for (let page = 0; page < 3; page++) {
+      pageStarts.push(http.calls.length);
       const result = await runToolContract(searchBusinessTool, {
         author: 'Maillard',
         limit: 101,
@@ -303,13 +351,25 @@ describe('chparl_search_business', () => {
     }
     expect(pageSizes).toEqual([100, 2]);
     expect(collected).toEqual(rows.map((item) => String(item.ID)));
+    expectNoInlineCount();
+    // Each page asks for the lookahead row; the short last page asks later ranges for the rest.
     expect(
-      http.calls.every(({ request }) => !new URL(request.url).searchParams.has('$inlinecount')),
-    ).toBe(true);
-    expect(http.calls.map(({ request }) => new URL(request.url).searchParams.get('$top'))).toEqual([
-      '101',
-      '101',
-    ]);
+      pageStarts.map((start) =>
+        new URL(http.calls[start]?.request.url ?? '').searchParams.get('$top'),
+      ),
+    ).toEqual(['101', '101']);
+    // The full first page filled in one range and hydrated its 100 businesses in two batches.
+    expect(pageStarts[1]).toBe(3);
+    const scans = authorScans();
+    expect(new Set(scans.slice(2).map((url) => url.searchParams.get('$top')))).toEqual(
+      new Set(['99']),
+    );
+    expect(
+      http.calls
+        .map(({ request }) => new URL(request.url).searchParams.get('$filter') ?? '')
+        .map((filter) => (filter.match(/\bID eq /g) ?? []).length)
+        .filter((count) => count > 0),
+    ).toEqual([50, 50, 2]);
   });
 
   it('keeps counted non-author first pages and original-filter continuation recounts', async () => {
@@ -451,7 +511,9 @@ describe('chparl_search_business', () => {
   });
 
   it('maps a normalized conjunction and preserves every selected source value on both surfaces', async () => {
-    serve({ d: { results: [businessRow], __count: '1' } });
+    // The open first author range starts at the current year's ID block.
+    vi.useFakeTimers({ now: new Date('2026-11-28T12:00:00Z'), toFake: ['Date'] });
+    serveScan(authorScanSource([{ id: businessRow.ID, match: true }]));
     const result = await runToolContract(searchBusinessTool, { ...conjunction, language: ' DE ' });
     expect(result.isError).not.toBe(true);
     expect(result.structuredContent).toMatchObject({
@@ -468,7 +530,9 @@ describe('chparl_search_business', () => {
     });
     const url = new URL(http.calls[0]?.request.url ?? '');
     expect(url.pathname).toBe('/odata.svc/Business');
-    expect(url.searchParams.get('$filter')).toBe(`Language eq 'DE' and (${clauses})`);
+    expect(url.searchParams.get('$filter')).toBe(
+      `Language eq 'DE' and (${clauses} and ID ge 20260000)`,
+    );
     expect(url.searchParams.get('$orderby')).toBe('ID desc');
     expect(result.structuredContent).not.toHaveProperty('totalCount');
     expect(url.searchParams.has('$inlinecount')).toBe(false);
@@ -1720,5 +1784,456 @@ describe('chparl_search_business', () => {
       ['Business', `Language eq 'DE' and (${scope} and ID lt 20991237)`, 'allpages', '2'],
     ]);
     for (const result of [first, second, third, past]) expectBusinessParity(result);
+  });
+});
+
+describe('chparl_search_business author range scan', () => {
+  const now = new Date('2026-11-28T12:00:00Z');
+  const stoppedNotice = (id: string) =>
+    `This author search covered business IDs down to ${id} within its time limit; older business is not yet searched. Follow nextCursor to continue below ${id}, or add submittedFrom and submittedTo to search a narrower period.`;
+
+  /** Serve author scans from `corpus` on a fake clock fixed at `now`. */
+  function scanSource(corpus: readonly ScanBusiness[], baseMs = 250) {
+    vi.useFakeTimers({ now, toFake: ['performance', 'setTimeout', 'clearTimeout', 'Date'] });
+    const source = authorScanSource(corpus, baseMs);
+    serveScan(source);
+    return source;
+  }
+
+  /** A workflow on `request` whose deadline is `deadlineMs` away on the fake clock. */
+  function workflowFor(request: ReturnType<typeof createMockContext>, deadlineMs: number) {
+    return {
+      request,
+      signal: request.signal,
+      deadlineAt: performance.now() + deadlineMs,
+      sources: [],
+    };
+  }
+
+  function searchAuthorIn(workflow: ReturnType<typeof workflowFor>) {
+    return searchBusiness(
+      BusinessSearchFiltersSchema.parse({ language: 'de', author: 'Bertschyzz', limit: 5 }),
+      workflow,
+    );
+  }
+
+  /** Run one call on the fake clock; `elapsedMs` is the fake time it took to settle. */
+  async function scanCall(input: Record<string, unknown>) {
+    const started = performance.now();
+    let elapsedMs = Number.NaN;
+    const pending = runToolContract(searchBusinessTool, input).finally(() => {
+      elapsedMs = performance.now() - started;
+    });
+    await vi.advanceTimersByTimeAsync(60_000);
+    return { result: await pending, elapsedMs };
+  }
+
+  function lastBusinessId(result: { structuredContent?: unknown }): string {
+    return JSON.parse(Buffer.from(businessNextCursor(result), 'base64url').toString())
+      .lastBusinessId;
+  }
+
+  /** Every request resumes exactly where the previous one stopped, so no business is scanned twice or skipped. */
+  function expectContiguous(requests: readonly ScanRequest[]) {
+    for (let index = 1; index < requests.length; index++)
+      expect(requests[index]?.hi).toBe(requests[index - 1]?.lo);
+  }
+
+  it('returns the pages a single request returned, each continuing after its last business', async () => {
+    const corpus = yearBlocks(2015, 2026, 20, (id) => ({ match: id % 7 === 0 }));
+    serveScan(authorScanSource(corpus));
+    const expected = corpus
+      .filter((business) => business.match)
+      .map((business) => String(business.id))
+      .sort((a, b) => Number(b) - Number(a));
+    const collected: string[] = [];
+    let cursor: string | undefined;
+    for (let page = 0; page < 50; page++) {
+      const result = await runToolContract(searchBusinessTool, {
+        author: 'Maillard',
+        limit: 3,
+        ...(cursor && { cursor }),
+      });
+      const ids = searchBusinessTool.output
+        .parse(result.structuredContent)
+        .businesses.map((item) => item.businessId);
+      expect(ids).toEqual(expected.slice(collected.length, collected.length + 3));
+      collected.push(...ids);
+      expect(result.structuredContent).not.toHaveProperty('totalCount');
+      expect(result.structuredContent).toMatchObject({
+        hasMore: collected.length < expected.length,
+      });
+      if (collected.length === expected.length) {
+        expect(result.structuredContent).not.toHaveProperty('nextCursor');
+        expect(result.structuredContent).not.toHaveProperty('notice');
+        break;
+      }
+      cursor = businessNextCursor(result);
+      expect(lastBusinessId(result)).toBe(collected.at(-1));
+    }
+    expect(collected).toEqual(expected);
+    expectNoInlineCount();
+  });
+
+  it('continues an author cursor issued by 0.2.1 below its last business', async () => {
+    // Literal 0.2.1 cursor for {"author":"Maillard","limit":2} after 20991233.
+    const cursor =
+      'eyJ2ZXJzaW9uIjoxLCJmaW5nZXJwcmludCI6IjFjYThlMzE0MGVhODg4Y2MyNjA3MjYwOTc0Y2Q2NTI0MDllYzIyYjRiOTA3MjVhMjQzYWMxZmUzYzk1ZDU4ZDYiLCJsYW5ndWFnZSI6ImRlIiwib3JkZXIiOiJidXNpbmVzc19pZF9kZXNjIiwicm91dGUiOiJidXNpbmVzcyIsImxhc3RCdXNpbmVzc0lkIjoiMjA5OTEyMzMifQ';
+    const source = authorScanSource(yearBlocks(2098, 2099, 5, () => ({ match: true })));
+    serveScan(source);
+    const result = await runToolContract(searchBusinessTool, {
+      author: 'Maillard',
+      limit: 2,
+      cursor,
+    });
+    expect(result.structuredContent).toMatchObject({
+      businesses: [{ businessId: '20990005' }, { businessId: '20990004' }],
+      hasMore: true,
+    });
+    expect(lastBusinessId(result)).toBe('20990004');
+    expect(source.requests[0]?.hi).toBe(20991233);
+  });
+
+  it('stops a zero-hit scan on time at the lowest searched ID, then resumes below it to the oldest business', async () => {
+    const source = scanSource(yearBlocks(2015, 2026, 100, () => ({ costMs: 45 })));
+    const input = { author: 'Bertschyzz', limit: 5 };
+    const first = await scanCall(input);
+    expect(first.result.isError).not.toBe(true);
+    expect(first.result.structuredContent).toMatchObject({
+      businesses: [],
+      returnedCount: 0,
+      hasMore: true,
+      notice: stoppedNotice('20200000'),
+    });
+    expect(first.result.structuredContent).not.toHaveProperty('totalCount');
+    expect(lastBusinessId(first.result)).toBe('20200000');
+    // A time stop comes only after scanning at least as long as one 30-second source request.
+    expect(first.elapsedMs).toBe(33_250);
+    expect(source.requests.map(({ lo, hi }) => [lo, hi])).toEqual([
+      [20260000, undefined],
+      [20250000, 20260000],
+      [20240000, 20250000],
+      [20230000, 20240000],
+      [20220000, 20230000],
+      [20210000, 20220000],
+      [20200000, 20210000],
+    ]);
+    const issued = source.requests.length;
+    const second = await scanCall({ ...input, cursor: businessNextCursor(first.result) });
+    expect(second.result.structuredContent).toMatchObject({
+      businesses: [],
+      hasMore: false,
+      notice:
+        'No business remains after this cursor. Start chparl_search_business without cursor to repeat the search.',
+    });
+    expect(second.result.structuredContent).not.toHaveProperty('nextCursor');
+    expect(second.elapsedMs).toBe(25_000);
+    expect(source.requests[issued]).toMatchObject({ lo: 20190000, hi: 20200000 });
+    expect(source.requests.at(-1)).toMatchObject({ lo: undefined, hi: 20000000 });
+    expect(source.requests).toHaveLength(issued + 10);
+    expectContiguous(source.requests);
+    expect(source.requests.every((request) => request.outcome === 'answered')).toBe(true);
+    expectNoInlineCount();
+    const other = await runToolContract(searchBusinessTool, {
+      author: 'Bertschy',
+      limit: 5,
+      cursor: businessNextCursor(first.result),
+    });
+    expect(other.structuredContent).toMatchObject({
+      error: { data: { reason: 'invalid_cursor' } },
+    });
+    expect(source.requests).toHaveLength(issued + 10);
+    for (const { result } of [first, second]) expectBusinessParity(result);
+  });
+
+  it.each([
+    ['both bounds', { submittedFrom: '1995-01-01', submittedTo: '2026-12-31' }],
+    ['submittedFrom only', { submittedFrom: '1995-01-01' }],
+    ['submittedTo only', { submittedTo: '2026-12-31' }],
+  ])(
+    'tells a stopped scan that already sent %s to narrow the submission dates',
+    async (_, dates) => {
+      scanSource(yearBlocks(2015, 2026, 100, () => ({ costMs: 45 })));
+      const { result } = await scanCall({ author: 'Bertschyzz', limit: 5, ...dates });
+      const notice =
+        'This author search covered business IDs down to 20200000 within its time limit; older business is not yet searched. Follow nextCursor to continue below 20200000, or narrow submittedFrom and submittedTo to a shorter period.';
+      expect(result.structuredContent).toMatchObject({ businesses: [], hasMore: true, notice });
+      expect(textContent(result)).toContain(notice);
+      expectBusinessParity(result);
+    },
+  );
+
+  it('returns the matches a stopped scan found, continuing below the lowest searched ID rather than the last row', async () => {
+    const matches = new Set([20260050, 20250050, 20160050]);
+    const source = scanSource(
+      yearBlocks(2015, 2026, 100, (id) => ({ costMs: 45, match: matches.has(id) })),
+    );
+    const input = { author: 'Kommission', limit: 101 };
+    const first = await scanCall(input);
+    expect(first.result.structuredContent).toMatchObject({
+      businesses: [{ businessId: '20260050' }, { businessId: '20250050' }],
+      returnedCount: 2,
+      effectiveLimit: 100,
+      hasMore: true,
+      notice: `Requested limit 101 was clamped to 100. ${stoppedNotice('20200000')}`,
+    });
+    expect(lastBusinessId(first.result)).toBe('20200000');
+    expect(source.requests.map(({ top }) => top)).toEqual([101, 100, 99, 99, 99, 99, 99]);
+    const second = await scanCall({ ...input, cursor: businessNextCursor(first.result) });
+    expect(second.result.structuredContent).toMatchObject({
+      businesses: [{ businessId: '20160050' }],
+      hasMore: false,
+      notice: 'Requested limit 101 was clamped to 100.',
+    });
+    expect(second.result.structuredContent).not.toHaveProperty('nextCursor');
+    expectContiguous(source.requests);
+    // A stopped page and the final short page each hydrate what they deliver.
+    expect(source.hydrations.map(({ ids }) => ids)).toEqual([[20260050, 20250050], [20160050]]);
+    for (const { result } of [first, second]) expectBusinessParity(result);
+  });
+
+  it('scans ranges for IDs only, then hydrates just the delivered businesses without a count', async () => {
+    const matches = new Set([20260090, 20260040, 20250080, 20250070, 20250010]);
+    const source = scanSource(
+      yearBlocks(2025, 2026, 100, (id) => ({ costMs: 45, match: matches.has(id) })),
+    );
+    const { result, elapsedMs } = await scanCall({ author: 'Maillard', limit: 3 });
+    const delivered = ['20260090', '20260040', '20250080'];
+    expect(searchBusinessTool.output.parse(result.structuredContent).businesses).toEqual(
+      delivered.map((businessId) => ({
+        ...businessSummary,
+        businessId,
+        sourceUrl: `https://ws.parlament.ch/odata.svc/Business(ID=${businessId},Language='DE')?$format=json`,
+      })),
+    );
+    expect(result.structuredContent).toMatchObject({ returnedCount: 3, hasMore: true });
+    expect(lastBusinessId(result)).toBe('20250080');
+    // The page fills in its second range; the lookahead match 20250070 is never hydrated.
+    expect(source.requests.map(({ lo, hi, top }) => [lo, hi, top])).toEqual([
+      [20260000, undefined, 4],
+      [20250000, 20260000, 2],
+    ]);
+    expect(source.hydrations).toEqual([{ ids: delivered.map(Number), startedAt: 6_395 }]);
+    expect(elapsedMs).toBe(6_645);
+    const urls = http.calls.map(({ request }) => new URL(request.url));
+    expect(urls.map((url) => url.searchParams.get('$select'))).toEqual([
+      'ID,Language',
+      'ID,Language',
+      'ID,Language,BusinessShortNumber,Title,BusinessType,BusinessTypeName,BusinessTypeAbbreviation,BusinessStatus,BusinessStatusText,BusinessStatusDate,SubmissionDate,SubmittedBy,SubmissionCouncil,SubmissionCouncilName,SubmissionSession,Modified',
+    ]);
+    expect(urls.at(-1)?.searchParams.get('$filter')).toBe(
+      "Language eq 'DE' and (ID eq 20260090 or ID eq 20260040 or ID eq 20250080)",
+    );
+    expect(urls.at(-1)?.searchParams.get('$top')).toBe('3');
+    for (const url of urls) expect(url.searchParams.has('$inlinecount')).toBe(false);
+    expect(result.structuredContent).toMatchObject({
+      provenance: { sources: urls.map((url) => ({ url: url.href })) },
+    });
+    expectBusinessParity(result);
+  });
+
+  it('fails when a delivered business is missing from its hydration, even after a stopped scan', async () => {
+    const source = scanSource(
+      yearBlocks(2015, 2026, 100, (id) => ({ costMs: 45, match: id === 20260050 })),
+    );
+    http.reset();
+    http.route({
+      match: () => true,
+      respond: (request) =>
+        /\bID eq 20260050\b/.test(new URL(request.url).searchParams.get('$filter') ?? '')
+          ? Response.json({ d: [] })
+          : source.respond(request),
+    });
+    const { result } = await scanCall({ author: 'Maillard', limit: 5 });
+    expect(result.structuredContent).toMatchObject({
+      error: {
+        code: JsonRpcErrorCode.SerializationError,
+        message: 'Parliament omitted a requested author business summary. Retry the search.',
+      },
+    });
+    expect(result.structuredContent).not.toHaveProperty('businesses');
+    expect(result.structuredContent).not.toHaveProperty('nextCursor');
+    // The scan stopped on time at 20200000 before the hydration that failed.
+    expect(source.requests.at(-1)).toMatchObject({ lo: 20200000, outcome: 'answered' });
+    expect(source.hydrations).toEqual([]);
+  });
+
+  it('fills a page in its first range and keeps the lookahead cursor after its last business', async () => {
+    const source = scanSource(yearBlocks(2025, 2026, 100, () => ({ costMs: 45, match: true })));
+    const { result, elapsedMs } = await scanCall({ author: 'Maillard', limit: 5 });
+    expect(result.structuredContent).toMatchObject({
+      businesses: ['20260100', '20260099', '20260098', '20260097', '20260096'].map(
+        (businessId) => ({ businessId }),
+      ),
+      hasMore: true,
+    });
+    expect(result.structuredContent).not.toHaveProperty('notice');
+    expect(lastBusinessId(result)).toBe('20260096');
+    expect(source.requests.map(({ lo, hi, top }) => [lo, hi, top])).toEqual([
+      [20260000, undefined, 6],
+    ]);
+    // One 520 ms range plus one 250 ms hydration of the five delivered businesses.
+    expect(source.hydrations).toEqual([
+      { ids: [20260100, 20260099, 20260098, 20260097, 20260096], startedAt: 520 },
+    ]);
+    expect(elapsedMs).toBe(770);
+    expect(new URL(http.calls[0]?.request.url ?? '').searchParams.get('$filter')).toBe(
+      "Language eq 'DE' and (substringof('Maillard',SubmittedBy) and ID ge 20260000)",
+    );
+  });
+
+  it.each([
+    {
+      name: 'widens ranges outside a submission window and answers in one call',
+      cost: (year: number) => (year === 2011 ? 45 : 1),
+      lows: [20260000, 20240000, 20200000, 20120000, 19960000, undefined],
+      elapsedMs: 8_600,
+    },
+    {
+      name: 'narrows the range after a slow one',
+      cost: (year: number) => (year >= 2012 && year <= 2019 ? 20 : 1),
+      lows: [20260000, 20240000, 20200000, 20120000, 20080000, 20000000, undefined],
+      elapsedMs: 19_650,
+    },
+  ])('$name', async ({ cost, lows, elapsedMs }) => {
+    const source = scanSource(
+      yearBlocks(2000, 2026, 100, (id) => ({ costMs: cost(Math.floor(id / 10_000)) })),
+    );
+    const window = { submittedFrom: '2011-01-01', submittedTo: '2011-12-31' };
+    const call = await scanCall({ author: 'Bertschyzz', ...window });
+    expect(call.result.structuredContent).toMatchObject({
+      businesses: [],
+      hasMore: false,
+      notice:
+        'No parliamentary business matched these filters. Use chparl_list_reference with topic business_types, statuses, sessions, committees, or tags to verify codes, or broaden chparl_search_business.',
+    });
+    expect(call.result.structuredContent).not.toHaveProperty('nextCursor');
+    expect(source.requests.map(({ lo }) => lo)).toEqual(lows);
+    expectContiguous(source.requests);
+    expect(call.elapsedMs).toBe(elapsedMs);
+    expect(new URL(http.calls[0]?.request.url ?? '').searchParams.get('$filter')).toBe(
+      "Language eq 'DE' and (substringof('Bertschyzz',SubmittedBy) and SubmissionDate ge datetime'2011-01-01T00:00:00' and SubmissionDate le datetime'2011-12-31T23:59:59.999' and ID ge 20260000)",
+    );
+  });
+
+  it('drops a range the time bound cuts short and keeps the cursor at the last completed range', async () => {
+    const source = scanSource(
+      yearBlocks(2020, 2026, 100, (id) => ({
+        costMs: id < 20210000 ? 1_000 : 45,
+        match: id === 20260010 || id === 20200100,
+      })),
+    );
+    const { result, elapsedMs } = await scanCall({ author: 'Maillard', limit: 5 });
+    expect(result.structuredContent).toMatchObject({
+      businesses: [{ businessId: '20260010' }],
+      hasMore: true,
+      notice: stoppedNotice('20210000'),
+    });
+    expect(lastBusinessId(result)).toBe('20210000');
+    // The 2020 range started at 28.5 s and is cut by the walk's own bound, inside the deadline;
+    // the business found before the cut is hydrated after it.
+    expect(elapsedMs).toBe(40_250);
+    expect(source.requests.at(-1)).toMatchObject({
+      lo: 20200000,
+      hi: 20210000,
+      startedAt: 28_500,
+      settledAt: 40_000,
+      outcome: 'aborted',
+    });
+    expect(source.hydrations).toEqual([{ ids: [20260010], startedAt: 40_000 }]);
+    expectBusinessParity(result);
+  });
+
+  it('fails as before when its first range cannot finish, never returning a cursor that does not advance', async () => {
+    const source = scanSource(yearBlocks(2026, 2026, 100, () => ({ costMs: 1_000 })));
+    const { result, elapsedMs } = await scanCall({ author: 'Bertschyzz', limit: 5 });
+    expect(result.structuredContent).toMatchObject({
+      error: { code: JsonRpcErrorCode.Timeout, data: { reason: 'workflow_deadline_exceeded' } },
+    });
+    expect(result.structuredContent).not.toHaveProperty('nextCursor');
+    expect(elapsedMs).toBe(45_000);
+    expect(source.requests.map(({ outcome }) => outcome)).toEqual(['aborted', 'aborted']);
+  });
+
+  it.each([
+    {
+      failure: 'HTTP 400',
+      respond: () => Response.json({ error: 'private' }, { status: 400 }),
+      code: JsonRpcErrorCode.InternalError,
+      message: 'Parliament Business request failed with HTTP 400.',
+    },
+    {
+      failure: 'a malformed payload',
+      respond: () => new Response('{broken'),
+      code: JsonRpcErrorCode.SerializationError,
+      message: 'Parliament Business returned malformed complete JSON.',
+    },
+    {
+      failure: 'a business above the range',
+      respond: () => Response.json({ d: [{ ...businessRow, ID: 20260001 }] }),
+      code: JsonRpcErrorCode.SerializationError,
+      message: 'Parliament returned an author match outside the requested ID range.',
+    },
+    {
+      failure: 'a match in another metadata language',
+      respond: () => Response.json({ d: [{ ID: 20250001, Language: 'FR' }] }),
+      code: JsonRpcErrorCode.SerializationError,
+      message: 'Parliament returned an author match in a different metadata language.',
+    },
+  ])('fails on $failure in a later range', async ({ respond, code, message }) => {
+    const source = scanSource(yearBlocks(2020, 2026, 100, () => ({ costMs: 45 })));
+    http.reset();
+    http.route({
+      match: () => true,
+      respond: (request) =>
+        /\bID ge 20250000\b/.test(new URL(request.url).searchParams.get('$filter') ?? '')
+          ? respond()
+          : source.respond(request),
+    });
+    const { result } = await scanCall({ author: 'Bertschyzz', limit: 5 });
+    expect(result.structuredContent).toMatchObject({ error: { code, message } });
+    expect(result.structuredContent).not.toHaveProperty('businesses');
+    expect(http.calls).toHaveLength(2);
+  });
+
+  it('never absorbs caller cancellation during a later range as a stopped page', async () => {
+    scanSource(yearBlocks(2020, 2026, 100, () => ({ costMs: 45 })));
+    const controller = new AbortController();
+    const reason = new DOMException('Stop the author scan.', 'AbortError');
+    const request = createMockContext({ signal: controller.signal });
+    setTimeout(() => controller.abort(reason), 7_000);
+    const pending = searchAuthorIn(workflowFor(request, 45_000)).then(
+      (page) => page,
+      (error: unknown) => error,
+    );
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(await pending).toBe(reason);
+    expect(http.calls).toHaveLength(2);
+  });
+
+  it('settles inside a workflow deadline that leaves less time than a full scan', async () => {
+    const source = scanSource(yearBlocks(2015, 2026, 100, () => ({ costMs: 45 })));
+    const workflow = workflowFor(createMockContext(), 20_000);
+    const started = performance.now();
+    let settledAt = Number.NaN;
+    const pending = searchAuthorIn(workflow)
+      .then(
+        (page) => ({ page }),
+        (error: unknown) => ({ error }),
+      )
+      .finally(() => {
+        settledAt = performance.now();
+      });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(await pending).toEqual({
+      page: { items: [], hasMore: true, resumeBelowId: '20240000' },
+    });
+    expect(settledAt - started).toBe(15_000);
+    expect(source.requests.map(({ outcome }) => outcome)).toEqual([
+      'answered',
+      'answered',
+      'answered',
+      'aborted',
+    ]);
   });
 });

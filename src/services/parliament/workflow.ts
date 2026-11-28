@@ -30,6 +30,44 @@ export function remainingWorkflowMs(workflow: WorkflowContext): number {
   return remainingMs;
 }
 
+/** Whether a stopped scope's operation finished before its stop time. */
+export type StopOutcome<T> =
+  | { readonly completed: true; readonly value: T }
+  | { readonly completed: false };
+
+/**
+ * Run part of a workflow in a scope whose signal also aborts at `stopAt` (a `performance.now()`
+ * time). It shares the parent's deadline, request, and provenance, so the client's own timers
+ * outlast the stop and the stop alone decides what was cut short. Resolves `{ completed: false }`
+ * only when the stop fired; caller cancellation, the parent deadline, and every other failure reject.
+ */
+export async function withStopAt<T>(
+  workflow: WorkflowContext,
+  stopAt: number,
+  operation: (scope: WorkflowContext) => Promise<T>,
+): Promise<StopOutcome<T>> {
+  const stop = new AbortController();
+  const timer = setTimeout(
+    () => stop.abort(new DOMException('Parliament workflow scope stopped.', 'TimeoutError')),
+    Math.max(0, stopAt - performance.now()),
+  );
+  try {
+    return {
+      completed: true,
+      value: await operation({
+        ...workflow,
+        signal: AbortSignal.any([workflow.signal, stop.signal]),
+      }),
+    };
+  } catch (error) {
+    remainingWorkflowMs(workflow);
+    if (stop.signal.aborted) return { completed: false };
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** Run a complete operation under one 45-second budget; always disarm the deadline. */
 export async function withWorkflow<T>(
   request: Context,
