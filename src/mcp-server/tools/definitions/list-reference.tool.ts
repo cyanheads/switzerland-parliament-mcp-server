@@ -13,6 +13,7 @@ import {
 import { getParliamentService } from '@/services/parliament/parliament-service.js';
 import { ProvenanceSchema, provenance } from '@/services/parliament/provenance.js';
 import {
+  type ReferenceFilters,
   ReferenceFiltersSchema,
   ReferenceItemSchema,
   ReferenceQueryTopicSchema,
@@ -59,10 +60,36 @@ const EnrichmentSchema = z.object({
     .describe('Combined limit-clamp, empty-result, or past-end guidance.'),
 });
 
+/**
+ * Guidance for an empty page that cites only the filters the caller sent. A session window holds only
+ * the sessions lying wholly inside it, so its zero-hit notice states that rule.
+ */
+function emptyPageNotice(filters: ReferenceFilters, pastEnd: boolean): string {
+  const { dateFrom, dateTo, query } = filters;
+  if (!pastEnd && dateFrom !== undefined && dateTo !== undefined)
+    return `No session starts on or after ${dateFrom} and ends on or before ${dateTo}; a session that starts earlier or ends later is excluded, even when it overlaps the window. Move dateFrom earlier or dateTo later.`;
+  if (!pastEnd && dateFrom !== undefined)
+    return `No session starts on or after ${dateFrom}; a session that started earlier is excluded. Move dateFrom earlier.`;
+  if (!pastEnd && dateTo !== undefined)
+    return `No session ends on or before ${dateTo}; a session that ends later is excluded. Move dateTo later.`;
+  const lead = pastEnd
+    ? 'The requested offset is past the last matching reference entry. '
+    : query !== undefined
+      ? 'No reference entries matched the query. '
+      : '';
+  const remedy =
+    query !== undefined
+      ? `, or revise query: it matches entry labels and abbreviations in metadata language ${filters.language}, and abbreviations differ by language. Omit query to page the whole topic.`
+      : dateFrom !== undefined || dateTo !== undefined
+        ? ', or revise the session dates.'
+        : '.';
+  return `${lead}No reference entries occur on this page. Call chparl_list_reference for this topic with offset zero${remedy}`;
+}
+
 /** Resolve reference keys and documented coverage without accepting caller-authored OData. */
 export const listReferenceTool = tool('chparl_list_reference', {
   description:
-    'List Swiss Parliament reference entries and source coverage. Choose identifiers, coverage, or languages for server explanations; statuses for the official legacy/current status snapshot; or business_types, tags, councils, cantons, parties, groups, committees, or sessions for live dictionaries. tags lists the business topic tags; pass a tag id as chparl_search_business tagId. Date filters apply only to sessions. query applies only to committees, parties, and groups: the source matches it as a case- and accent-insensitive substring of each entry label or abbreviation in the selected metadata language, and abbreviations differ by language (WAK-N is CER-N in fr). Follow nextOffset with the same topic, language, query, and dates; labels remain in the requested metadata language and missing labels stay unknown.',
+    'List Swiss Parliament reference entries and source coverage. Choose identifiers, coverage, or languages for server explanations; statuses for the official legacy/current status snapshot; or business_types, tags, councils, cantons, parties, groups, committees, or sessions for live dictionaries. tags lists the business topic tags; pass a tag id as chparl_search_business tagId. Date filters apply only to sessions and keep a session only when it lies wholly inside the window (StartDate on or after dateFrom, EndDate on or before dateTo): a session that overlaps the window but starts earlier or ends later is excluded. query applies only to committees, parties, and groups: the source matches it as a case- and accent-insensitive substring of each entry label or abbreviation in the selected metadata language, and abbreviations differ by language (WAK-N is CER-N in fr). Follow nextOffset with the same topic, language, query, and dates; labels remain in the requested metadata language and missing labels stay unknown.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
     topic: ReferenceTopicSchema.describe('Reference dictionary or explanatory topic to list.'),
@@ -167,8 +194,7 @@ export const listReferenceTool = tool('chparl_list_reference', {
       );
       const notice = joinNotices(
         clampNotice(input.limit, filters.limit),
-        items.length === 0 &&
-          `${isPastEnd(totalCount, filters.offset) ? 'The requested offset is past the last matching reference entry.' : 'No reference entries matched the query.'} No reference entries occur on this page. ${filters.query === undefined ? `Call chparl_list_reference for this topic with offset zero${filters.topic === 'sessions' ? ', or revise the session dates' : ''}.` : `Call chparl_list_reference for this topic with offset zero, or revise query: it matches entry labels and abbreviations in metadata language ${filters.language}, and abbreviations differ by language. Omit query to page the whole topic.`}`,
+        items.length === 0 && emptyPageNotice(filters, isPastEnd(totalCount, filters.offset)),
       );
       ctx.enrich({
         effectiveFilters: filters,

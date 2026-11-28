@@ -7,7 +7,12 @@ import { z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode, type McpError } from '@cyanheads/mcp-ts-core/errors';
 import { createMockContext } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { buildODataUrl, ODataClient, type ODataQuery } from '@/services/parliament/odata-client.js';
+import {
+  buildODataUrl,
+  MAX_SOURCE_SKIP,
+  ODataClient,
+  type ODataQuery,
+} from '@/services/parliament/odata-client.js';
 import { withWorkflow } from '@/services/parliament/workflow.js';
 import { parliamentHttp } from '../../helpers/parliament.js';
 
@@ -432,6 +437,69 @@ describe('OData request length', () => {
       data: { reason: 'request_too_long' },
     });
     expect(http.calls).toHaveLength(0);
+  });
+});
+
+describe('OData source skip range', () => {
+  /** The source parses `$skip` as a signed Int32 and answers a larger value with HTTP 400. */
+  function respondLikeInt32Source(page: (skip: number) => unknown) {
+    respond((request) => {
+      const skip = Number(new URL(request.url).searchParams.get('$skip'));
+      return skip > 2_147_483_647
+        ? Response.json(
+            {
+              error: {
+                code: '',
+                message: { lang: 'de-CH', value: `Incorrect format for $skip argument '${skip}'.` },
+              },
+            },
+            { status: 400 },
+          )
+        : Response.json(page(skip));
+    });
+  }
+
+  const sentSkips = () =>
+    http.calls.map(({ request }) => new URL(request.url).searchParams.get('$skip'));
+
+  it.each([
+    [0, '0'],
+    [2_147_483_646, '2147483646'],
+    [2_147_483_647, '2147483647'],
+    [2_147_483_648, '2147483647'],
+    [Number.MAX_SAFE_INTEGER, '2147483647'],
+  ])('sends offset %i as $skip %s', (offset, skip) => {
+    expect(buildODataUrl(query, 3, offset).searchParams.get('$skip')).toBe(skip);
+  });
+
+  it('rejects an offset beyond the safe integer range before building a request', () => {
+    expect(() => buildODataUrl(query, 3, Number.MAX_SAFE_INTEGER + 1)).toThrow();
+    expect(MAX_SOURCE_SKIP).toBe(2_147_483_647);
+  });
+
+  it.each([2_147_483_647, 2_147_483_648, Number.MAX_SAFE_INTEGER])(
+    'answers offset %i with the empty counted page of the largest source skip',
+    async (offset) => {
+      respondLikeInt32Source(() => ({ d: { results: [], __count: '185' } }));
+      const result = await collection(3, offset);
+      expect(result.page).toEqual({ items: [], hasMore: false, totalCount: 185 });
+      expect(sentSkips()).toEqual(['2147483647']);
+      expect(result.sources).toEqual([
+        { url: http.calls[0]?.request.url, retrievedAt: expect.any(String) },
+      ]);
+    },
+  );
+
+  it('measures rows beyond the total from the caller offset, not the capped skip', async () => {
+    // The capped skip reads the last of 2^31 rows; from the caller's offset it lies past the end.
+    respondLikeInt32Source((skip) => ({
+      d: { results: [{ ID: skip + 1 }], __count: '2147483648' },
+    }));
+    await expect(collection(3, 2_147_483_648)).rejects.toMatchObject({
+      code: JsonRpcErrorCode.SerializationError,
+      message: 'Parliament returned rows beyond the advertised total.',
+    });
+    expect(sentSkips()).toEqual(['2147483647']);
   });
 });
 

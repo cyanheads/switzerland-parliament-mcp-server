@@ -119,15 +119,103 @@ describe('chparl_list_reference', () => {
       returnedCount: 0,
       provenance: { sources: [{ url: expect.any(String), retrievedAt: expect.any(String) }] },
     });
-    expect(textContent(result)).toContain('No reference entries matched the query');
+    expect(textContent(result)).toContain(
+      'No session starts on or after 2099-01-01 and ends on or before 2099-12-31; a session that starts earlier or ends later is excluded, even when it overlaps the window. Move dateFrom earlier or dateTo later.',
+    );
     expect(textContent(result)).not.toContain('past the last');
+  });
+
+  it.each([
+    {
+      window: { dateFrom: '2025-12-10', dateTo: '2025-12-10' },
+      filter:
+        "Language eq 'DE' and (StartDate ge datetime'2025-12-10T00:00:00' and EndDate le datetime'2025-12-10T23:59:59.999')",
+      notice:
+        'No session starts on or after 2025-12-10 and ends on or before 2025-12-10; a session that starts earlier or ends later is excluded, even when it overlaps the window. Move dateFrom earlier or dateTo later.',
+    },
+    {
+      window: { dateFrom: '2099-01-01' },
+      filter: "Language eq 'DE' and (StartDate ge datetime'2099-01-01T00:00:00')",
+      notice:
+        'No session starts on or after 2099-01-01; a session that started earlier is excluded. Move dateFrom earlier.',
+    },
+    {
+      window: { dateTo: '1990-01-01' },
+      filter: "Language eq 'DE' and (EndDate le datetime'1990-01-01T23:59:59.999')",
+      notice:
+        'No session ends on or before 1990-01-01; a session that ends later is excluded. Move dateTo later.',
+    },
+  ])(
+    'names the containment rule of an empty session window %o',
+    async ({ window, filter, notice }) => {
+      serve({ d: { results: [], __count: '0' } });
+      const result = await runToolContract(listReferenceTool, { topic: 'sessions', ...window });
+      expect(result.isError).not.toBe(true);
+      expect(result.structuredContent).toMatchObject({
+        items: [],
+        effectiveFilters: { topic: 'sessions', ...window },
+        returnedCount: 0,
+        totalCount: 0,
+        hasMore: false,
+        notice,
+      });
+      const text = textContent(result);
+      expect(text).toContain(notice);
+      expect(text).not.toContain('matched the query');
+      expect(new URL(http.calls[0]?.request.url ?? '').searchParams.get('$filter')).toBe(filter);
+    },
+  );
+
+  it('leads an empty session window notice with the limit clamp', async () => {
+    serve({ d: { results: [], __count: '0' } });
+    const result = await runToolContract(listReferenceTool, {
+      topic: 'sessions',
+      dateFrom: '2099-01-01',
+      limit: 500,
+    });
+    const notice =
+      'Requested limit 500 was clamped to 100. No session starts on or after 2099-01-01; a session that started earlier is excluded. Move dateFrom earlier.';
+    expect(result.structuredContent).toMatchObject({ items: [], effectiveLimit: 100, notice });
+    expect(textContent(result)).toContain(notice);
+  });
+
+  it('reports an empty live topic without citing a query that was not sent', async () => {
+    serve({ d: { results: [], __count: '0' } });
+    const result = await runToolContract(listReferenceTool, { topic: 'councils' });
+    const notice =
+      'No reference entries occur on this page. Call chparl_list_reference for this topic with offset zero.';
+    expect(result.structuredContent).toMatchObject({
+      items: [],
+      totalCount: 0,
+      hasMore: false,
+      notice,
+    });
+    expect(textContent(result)).toContain(notice);
+  });
+
+  it('advises revising the session dates past the end of a dated window', async () => {
+    serve({ d: { results: [], __count: '3' } });
+    const result = await runToolContract(listReferenceTool, {
+      topic: 'sessions',
+      dateFrom: '2025-01-01',
+      offset: 9,
+    });
+    const notice =
+      'The requested offset is past the last matching reference entry. No reference entries occur on this page. Call chparl_list_reference for this topic with offset zero, or revise the session dates.';
+    expect(result.structuredContent).toMatchObject({
+      items: [],
+      totalCount: 3,
+      hasMore: false,
+      notice,
+    });
+    expect(textContent(result)).toContain(notice);
   });
 
   it.each([
     {
       topic: 'sessions',
       notice:
-        'The requested offset is past the last matching reference entry. No reference entries occur on this page. Call chparl_list_reference for this topic with offset zero, or revise the session dates.',
+        'The requested offset is past the last matching reference entry. No reference entries occur on this page. Call chparl_list_reference for this topic with offset zero.',
     },
     {
       topic: 'committees',
@@ -135,7 +223,7 @@ describe('chparl_list_reference', () => {
         'The requested offset is past the last matching reference entry. No reference entries occur on this page. Call chparl_list_reference for this topic with offset zero.',
     },
   ] as const)(
-    'advises session dates past the end only for a dated topic: $topic',
+    'advises session dates past the end only when dates were sent: $topic',
     async ({ topic, notice }) => {
       serve({ d: { results: [], __count: '3' } });
       const result = await runToolContract(listReferenceTool, { topic, offset: 9 });
@@ -149,6 +237,64 @@ describe('chparl_list_reference', () => {
       expect(textContent(result)).toContain(notice);
     },
   );
+
+  it.each([2_147_483_647, Number.MAX_SAFE_INTEGER])(
+    'answers a live topic at offset %i with its past-end page',
+    async (offset) => {
+      http.reset();
+      // The source parses $skip as a signed Int32 and answers a larger value with HTTP 400.
+      http.route({
+        match: () => true,
+        respond: (request) =>
+          Number(new URL(request.url).searchParams.get('$skip')) > 2_147_483_647
+            ? Response.json(
+                { error: { message: { value: 'Incorrect format for $skip argument.' } } },
+                { status: 400 },
+              )
+            : Response.json({ d: { results: [], __count: '182' } }),
+      });
+      const result = await runToolContract(listReferenceTool, { topic: 'committees', offset });
+      expect(result.isError).not.toBe(true);
+      const notice =
+        'The requested offset is past the last matching reference entry. No reference entries occur on this page. Call chparl_list_reference for this topic with offset zero.';
+      expect(result.structuredContent).toMatchObject({
+        items: [],
+        effectiveFilters: { topic: 'committees', offset },
+        returnedCount: 0,
+        totalCount: 182,
+        hasMore: false,
+        notice,
+      });
+      expect(result.structuredContent).not.toHaveProperty('nextOffset');
+      const text = textContent(result);
+      expect(text).toContain(notice);
+      expect(
+        decodeParliamentMarkdown(text).strings.flatMap((paragraph) => paragraph.split('\n')),
+      ).toContain(`effectiveFilters.offset: ${offset}`);
+      expect(
+        http.calls.map(({ request }) => new URL(request.url).searchParams.get('$skip')),
+      ).toEqual(['2147483647']);
+    },
+  );
+
+  it('pages a static topic locally at the largest safe offset', async () => {
+    const result = await runToolContract(listReferenceTool, {
+      topic: 'identifiers',
+      offset: Number.MAX_SAFE_INTEGER,
+    });
+    expect(result.isError).not.toBe(true);
+    expect(result.structuredContent).toMatchObject({
+      items: [],
+      effectiveFilters: { topic: 'identifiers', offset: Number.MAX_SAFE_INTEGER },
+      returnedCount: 0,
+      totalCount: expect.any(Number),
+      hasMore: false,
+      notice:
+        'The requested offset is past the last matching reference entry. No reference entries occur on this page. Call chparl_list_reference for this topic with offset zero.',
+    });
+    expect(result.structuredContent).not.toHaveProperty('nextOffset');
+    expect(http.calls).toHaveLength(0);
+  });
 
   it('delivers a maximum page and a caller continuation from actual rows', async () => {
     serve({

@@ -121,6 +121,12 @@ export interface ODataPage<T> {
   readonly totalCount?: number;
 }
 
+/**
+ * Largest `$skip` the source accepts: it parses the option as a signed Int32 and answers a larger
+ * value with HTTP 400.
+ */
+export const MAX_SOURCE_SKIP = 2_147_483_647;
+
 const PagingSchema = z.object({
   limit: z.number().int().positive().max(1000),
   offset: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
@@ -148,7 +154,11 @@ const SEMANTIC_OPTIONS = [
 const RETRY_STATUSES = new Set([408, 429, 500, 502, 503, 504]);
 const FIELD_PATH = /^[A-Za-z][A-Za-z0-9]*(?:\/[A-Za-z][A-Za-z0-9]*)*$/;
 
-/** Build only verified service paths and allowlisted options, always constraining metadata language. */
+/**
+ * Build only verified service paths and allowlisted options, always constraining metadata language.
+ * An offset above `MAX_SOURCE_SKIP` is sent as that skip: no entity set holds that many rows, so the
+ * source answers with the empty page and whole-query count that every past-end offset gets.
+ */
 export function buildODataUrl(query: ODataQuery, limit: number, offset: number): URL {
   PagingSchema.parse({ limit, offset });
   if (query.select.length === 0 || query.orderBy.length === 0) {
@@ -177,7 +187,7 @@ export function buildODataUrl(query: ODataQuery, limit: number, offset: number):
   );
   if (query.includeCount !== false) url.searchParams.set('$inlinecount', 'allpages');
   url.searchParams.set('$top', String(limit));
-  url.searchParams.set('$skip', String(offset));
+  url.searchParams.set('$skip', String(Math.min(offset, MAX_SOURCE_SKIP)));
   return url;
 }
 
@@ -482,6 +492,7 @@ export class ODataClient {
       if (rows.length > limit - items.length)
         throw serializationError('Parliament exceeded the requested page size.');
       items.push(...rows);
+      // From the caller's offset, never the capped `$skip`, so the guards see the real position.
       const nextOffset = offset + items.length;
       if (!Number.isSafeInteger(nextOffset))
         throw serializationError('Parliament continuation exceeds the safe offset range.');
