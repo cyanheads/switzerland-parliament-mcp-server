@@ -20,6 +20,8 @@
 /.vscode/
 /.cache/
 /coverage/
+/.vitest/
+/node_modules/.vitest-cache/
 /logs/
 /Dockerfile
 /.dockerignore
