@@ -4,28 +4,50 @@
  */
 
 import { z } from '@cyanheads/mcp-ts-core';
-import { Int32IdSchema, IsoDaySchema, LanguageSchema } from './normalization.js';
+import { Int32IdSchema, IsoDaySchema, LanguageSchema, optionalString } from './normalization.js';
 
 const text = (description: string) => z.string().optional().describe(description);
 const id = (description: string) => Int32IdSchema.optional().describe(description);
 
-/** Supported council spellings, normalized only on caller input. */
-export const MemberCouncilInputSchema = z.preprocess((value) => {
-  if (typeof value !== 'string') return value;
-  const aliases = new Map([
-    ['n', 'N'],
-    ['nationalrat', 'N'],
-    ['conseil national', 'N'],
-    ['consiglio nazionale', 'N'],
-    ['s', 'S'],
-    ['ständerat', 'S'],
-    ['conseil des états', 'S'],
-    ['conseil des etats', 'S'],
-    ['consiglio degli stati', 'S'],
-  ]);
-  const trimmed = value.trim();
-  return trimmed ? (aliases.get(trimmed.toLowerCase()) ?? trimmed) : undefined;
-}, z.enum(['N', 'S']).optional());
+/** Spell casing in the pattern because JSON Schema carries no RegExp flags. */
+function councilSpellingPattern(spellings: readonly string[]): string {
+  return spellings
+    .map((spelling) =>
+      Array.from(spelling, (letter) =>
+        letter === ' ' ? letter : `[${letter}${letter.toUpperCase()}]`,
+      ).join(''),
+    )
+    .join('|');
+}
+
+const nationalCouncil = councilSpellingPattern([
+  'n',
+  'nr',
+  'cn',
+  'nationalrat',
+  'conseil national',
+  'consiglio nazionale',
+]);
+const councilOfStates = councilSpellingPattern([
+  's',
+  'sr',
+  'ce',
+  'cs',
+  'ständerat',
+  'staenderat',
+  'conseil des états',
+  'conseil des etats',
+  'consiglio degli stati',
+]);
+const nationalCouncilPattern = new RegExp(`^(?:${nationalCouncil})$`);
+
+/** Supported council names and abbreviations, canonicalized only on caller input. */
+export const MemberCouncilInputSchema = optionalString(
+  z
+    .string()
+    .regex(new RegExp(`^(?:${nationalCouncil}|${councilOfStates})$`))
+    .transform((value) => (nationalCouncilPattern.test(value) ? 'N' : 'S')),
+);
 
 /** Search result units are affiliation records, rather than deduplicated people. */
 export const MembershipSchema = z.enum(['current', 'former', 'all']);
@@ -206,7 +228,9 @@ export const MemberSearchRowSchema = MemberSummarySchema.extend({
 /** Normalized member-search parameters echoed on both result surfaces. */
 export const MemberSearchFiltersSchema = z.object({
   language: LanguageSchema.describe('Effective metadata language.'),
-  query: text('Trimmed upstream substring search.'),
+  query: text(
+    'Name query as supplied after trimming. Each word normally matches across the published name fields.',
+  ),
   membership: MembershipSchema.describe(
     'current filters Active true; former false; all omits Active, except on interest searches, where it requires a published declarant record with either value. Committee rosters send no Active filter.',
   ),

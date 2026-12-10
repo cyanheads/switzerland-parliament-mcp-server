@@ -92,8 +92,13 @@ function emptyPageNotice(filters: MemberSearchFilters, page: MemberSearchPage): 
     return 'The requested offset is past the last matching member record. Call chparl_search_members with the same filters and offset zero.';
   if (filters.interest !== undefined)
     return 'No declared interest matched these filters. Interest names are declared once and never translated: search the name as declared in another language, use membership all to include former members, or omit the other filters. An empty result does not establish that no member has a tie to the organisation.';
-  if (filters.committeeId === undefined)
-    return 'No member records matched these filters. Try chparl_search_members with membership all, or use chparl_list_reference with topic councils, cantons, parties, or groups.';
+  if (filters.committeeId === undefined) {
+    const lead =
+      filters.query !== undefined && !page.literalNameMatch
+        ? 'No member matched every word of the name query together with the other filters.'
+        : 'No member records matched these filters.';
+    return `${lead} Try chparl_search_members with membership all, or use chparl_list_reference with topic councils, cantons, parties, or groups.`;
+  }
   const narrowed = [
     filters.query,
     filters.council,
@@ -113,11 +118,11 @@ function emptyPageNotice(filters: MemberSearchFilters, page: MemberSearchPage): 
 /** Find affiliation records with stable paging and unchanged source names and labels. */
 export const searchMembersTool = tool('chparl_search_members', {
   description:
-    'Find current or former Swiss Parliament affiliation records by name, council, canton, party, or parliamentary group; list a committee’s members with committeeId, its current composition or with asOf its composition on a past day; or find the members who declare an interest with interest. membership defaults to current; former selects inactive records and all omits the activity filter. committeeId returns one row per published membership with its committee function and takes membership current only; with asOf, rows carry the names, council, canton, party, and group recorded for that membership, plus its committee dates. interest returns one row per matching declaration: the declarant’s member record, filtered by the other inputs, plus the declaration. query matches a substring of a published first, last, or official name. Use each record’s personNumber with chparl_get_member for identity, full council terms, committees, and declared interests. Follow nextOffset with the same filters.',
+    'Find current or former Swiss Parliament affiliation records by name, council, canton, party, or parliamentary group; list a committee’s members with committeeId, its current composition or with asOf its composition on a past day; or find the members who declare an interest with interest. membership defaults to current; former selects inactive records and all omits the activity filter. committeeId returns one row per published membership with its committee function and takes membership current only; with asOf, rows carry the names, council, canton, party, and group recorded for that membership, plus its committee dates. interest returns one row per matching declaration: the declarant’s member record, filtered by the other inputs, plus the declaration. Each query word matches a substring in the first, last, or official name, in any order. If the expanded filter exceeds the source URL limit, a notice identifies whole-query matching. Use each record’s personNumber with chparl_get_member for identity, full council terms, committees, and declared interests. Follow nextOffset with the same filters.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
     query: optionalString(z.string()).describe(
-      'Optional name substring, trimmed without changing internal punctuation or diacritics.',
+      'Optional name words in any order. Each word matches a substring of a published first, last, or official name, ignoring case and accents.',
     ),
     membership: MembershipSchema.default('current').describe(
       'current (default), former, or all MemberCouncil records; with interest, the declarant’s record. Current records include the Federal Council (councilId 99) and the Federal Chancellor (councilId 98) beside the parliamentarians. With committeeId, only current is accepted.',
@@ -132,7 +137,7 @@ export const searchMembersTool = tool('chparl_search_members', {
       'Optional day, YYYY-MM-DD, or a date-time as this server returns one (2014-03-03T00:00:00.000), read as its day; requires committeeId. Lists the memberships open on that day in the published committee history, a membership’s last day included, so a person holds two rows on a day their function changed. council, cantonId, partyId, and groupId filter the affiliation recorded for each membership. History starts per committee, 1995-12-04 for standing committees; a day after today in Switzerland is rejected.',
     ),
     council: MemberCouncilInputSchema.describe(
-      'N or S; exact German, French, and Italian council names are accepted. Resolve codes with chparl_list_reference topic councils.',
+      'N (NR, CN) or S (SR, CE, CS). German, French, and Italian council names and Staenderat also work. Case-insensitive. Resolve codes with chparl_list_reference topic councils.',
     ),
     cantonId: optionalString(Int32IdSchema).describe(
       'Optional Canton identifier from chparl_list_reference topic cantons.',
@@ -251,6 +256,15 @@ export const searchMembersTool = tool('chparl_search_members', {
       const members = page.items;
       const notice = joinNotices(
         clampNotice(input.limit, filters.limit),
+        page.literalNameMatch &&
+          'The expanded name filter exceeds the source URL limit. The whole name query was matched as a single substring.',
+        members.length === 0 &&
+          !page.literalNameMatch &&
+          filters.query !== undefined &&
+          (filters.committeeId !== undefined || filters.interest !== undefined) &&
+          page.committeeFound !== false &&
+          !isPastEnd(page.totalCount, filters.offset) &&
+          'Each word of the name query must match along with the other filters.',
         members.length === 0 && page.committeeFound !== false && emptyPageNotice(filters, page),
       );
       ctx.enrich({

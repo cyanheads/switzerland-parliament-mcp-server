@@ -23,10 +23,15 @@ import {
   RawText,
 } from './normalization.js';
 import {
+  buildODataUrl,
+  MAX_QUERY_STRING_BYTES,
+  MAX_SOURCE_SKIP,
   ODataClient,
   type ODataPage,
+  type ODataQuery,
   odataEntityUrl,
   type ParliamentEntity,
+  queryStringBytes,
 } from './odata-client.js';
 import { remainingWorkflowMs, type WorkflowContext } from './workflow.js';
 
@@ -160,6 +165,7 @@ const interestSelect = Object.keys(RawInterestSchema.shape);
 /** A member-search page; committee searches also report whether the committee exists. */
 export interface MemberSearchPage extends ODataPage<MemberSearchRow> {
   readonly committeeFound?: boolean;
+  readonly literalNameMatch?: true;
 }
 
 /** The source field each narrowing filter reads on one route. */
@@ -194,10 +200,14 @@ const historyFields: NarrowingFields = {
 };
 
 /** Name, council, canton, party, and group predicates, in one order on every route. */
-function narrowingPredicates(filters: MemberSearchFilters, fields: NarrowingFields): string[] {
+function narrowingPredicates(
+  filters: MemberSearchFilters,
+  fields: NarrowingFields,
+  words: readonly string[],
+): string[] {
   const predicates: string[] = [];
-  if (filters.query !== undefined) {
-    const query = odataString(filters.query);
+  for (const word of words) {
+    const query = odataString(word);
     predicates.push(
       `(${fields.names.map((field) => `substringof(${query},${field})`).join(' or ')})`,
     );
@@ -300,6 +310,34 @@ function interest(raw: z.infer<typeof RawInterestSchema>, language: Language): M
 export class MemberService {
   readonly #client = new ODataClient();
 
+  /** Reserve room for any page offset so a continuation keeps the same matching rule. */
+  async #searchPage<T>(
+    base: ODataQuery,
+    fields: NarrowingFields,
+    schema: z.ZodType<T>,
+    filters: MemberSearchFilters,
+    workflow: WorkflowContext,
+  ) {
+    const withNames = (words: readonly string[]): ODataQuery => ({
+      ...base,
+      filter: [base.filter, ...narrowingPredicates(filters, fields, words)]
+        .filter(Boolean)
+        .join(' and '),
+    });
+    const words = filters.query === undefined ? [] : [...new Set(filters.query.split(/\s+/u))];
+    let query = withNames(words);
+    if (
+      filters.query !== undefined &&
+      words.length > 1 &&
+      queryStringBytes(buildODataUrl(query, 100, MAX_SOURCE_SKIP)) > MAX_QUERY_STRING_BYTES
+    ) {
+      query = withNames([filters.query]);
+      const page = await this.#client.collection(query, schema, filters, workflow);
+      return { ...page, literalNameMatch: true as const };
+    }
+    return this.#client.collection(query, schema, filters, workflow);
+  }
+
   /**
    * Search affiliation records, preserving the current/former/all distinction upstream. With a
    * committeeId, page that committee's MemberCommittee memberships instead, or with asOf its
@@ -317,18 +355,17 @@ export class MemberService {
       return filters.asOf === undefined
         ? this.#committeeRoster(filters.committeeId, filters, workflow)
         : this.#historyRoster(filters.committeeId, filters.asOf, filters, workflow);
-    const predicates = [
-      ...(filters.membership === 'all' ? [] : [`Active eq ${filters.membership === 'current'}`]),
-      ...narrowingPredicates(filters, memberCouncilFields('')),
-    ];
-    const page = await this.#client.collection(
+    const page = await this.#searchPage(
       {
         entity: 'MemberCouncil',
         language: filters.language,
         select: memberSelect,
         orderBy: searchOrder,
-        ...(predicates.length > 0 && { filter: predicates.join(' and ') }),
+        ...(filters.membership !== 'all' && {
+          filter: `Active eq ${filters.membership === 'current'}`,
+        }),
       },
+      memberCouncilFields(''),
       RawMemberSchema,
       filters,
       workflow,
@@ -342,15 +379,12 @@ export class MemberService {
     filters: MemberSearchFilters,
     workflow: WorkflowContext,
   ): Promise<MemberSearchPage> {
-    const page = await this.#client.collection(
+    const page = await this.#searchPage(
       {
         entity: 'MemberCommittee',
         language: filters.language,
         // CommitteeNumber leads, so every MembersCouncil/ navigation predicate stays scoped to one roster.
-        filter: [
-          `CommitteeNumber eq ${odataInt32(committeeId)}`,
-          ...narrowingPredicates(filters, memberCouncilFields('MembersCouncil/')),
-        ].join(' and '),
+        filter: `CommitteeNumber eq ${odataInt32(committeeId)}`,
         expand: ['MembersCouncil'],
         select: [
           'ID',
@@ -361,6 +395,7 @@ export class MemberService {
         ],
         orderBy: searchOrder,
       },
+      memberCouncilFields('MembersCouncil/'),
       RawRosterSchema,
       filters,
       workflow,
@@ -389,7 +424,7 @@ export class MemberService {
     filters: MemberSearchFilters,
     workflow: WorkflowContext,
   ): Promise<MemberSearchPage> {
-    const page = await this.#client.collection(
+    const page = await this.#searchPage(
       {
         entity: 'MemberCommitteeHistory',
         language: filters.language,
@@ -397,7 +432,6 @@ export class MemberService {
           `CommitteeNumber eq ${odataInt32(committeeId)}`,
           `DateJoining le ${odataDay(asOf, 'end')}`,
           `(DateLeaving ge ${odataDay(asOf)} or DateLeaving eq null)`,
-          ...narrowingPredicates(filters, historyFields),
         ].join(' and '),
         expand: ['MembersCouncil'],
         select: [
@@ -410,6 +444,7 @@ export class MemberService {
         ],
         orderBy: searchOrder,
       },
+      historyFields,
       RawHistoryRosterSchema,
       filters,
       workflow,
@@ -462,7 +497,7 @@ export class MemberService {
     workflow: WorkflowContext,
   ): Promise<MemberSearchPage> {
     const active = 'Persons/MembersCouncil/Active';
-    const page = await this.#client.collection(
+    const page = await this.#searchPage(
       {
         entity: 'PersonInterest',
         language: filters.language,
@@ -471,7 +506,6 @@ export class MemberService {
           filters.membership === 'all'
             ? `(${active} eq true or ${active} eq false)`
             : `${active} eq ${filters.membership === 'current'}`,
-          ...narrowingPredicates(filters, memberCouncilFields('Persons/MembersCouncil/')),
         ].join(' and '),
         expand: ['Persons/MembersCouncil'],
         select: [
@@ -486,6 +520,7 @@ export class MemberService {
           { field: 'ID', direction: 'asc' },
         ],
       },
+      memberCouncilFields('Persons/MembersCouncil/'),
       RawInterestSearchSchema,
       filters,
       workflow,

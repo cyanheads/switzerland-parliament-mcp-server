@@ -192,6 +192,46 @@ const narrowingPredicates =
 
 describe('chparl_search_members', () => {
   it.each([
+    [{}, 'FirstName', 'LastName'],
+    [{ committeeId: '12' }, 'MembersCouncil/FirstName', 'MembersCouncil/LastName'],
+    [{ committeeId: '12', asOf: '2014-03-03' }, 'FirstName', 'LastName'],
+    [{ interest: 'Mutuel' }, 'Persons/MembersCouncil/FirstName', 'Persons/MembersCouncil/LastName'],
+  ] as const)(
+    'matches each distinct word across name fields with %o',
+    async (scope, first, last) => {
+      for (const offset of [0, 1]) {
+        serveRows([]);
+        const result = await runToolContract(searchMembersTool, {
+          ...scope,
+          query: 'Cedric Wermuth Cedric',
+          offset,
+        });
+        const predicate = new URL(http.calls[0]!.request.url).searchParams.get('$filter');
+        expect(predicate).toContain(`substringof('Cedric',${first})`);
+        expect(predicate).toContain(`substringof('Wermuth',${last})`);
+        expect(predicate?.match(/substringof\('Cedric'/g)).toHaveLength(3);
+        expectMemberParity(result);
+      }
+    },
+  );
+
+  it('discloses the literal fallback when word predicates would exceed the encoded limit', async () => {
+    const query = Array.from({ length: 40 }, (_, i) => `q${i}`).join(' ');
+    for (const offset of [0, 20]) {
+      serveRows([]);
+      const result = await runToolContract(searchMembersTool, { query, offset });
+      expect(new URL(http.calls[0]!.request.url).searchParams.get('$filter')).toContain(
+        `substringof('${query}',FirstName)`,
+      );
+      expect(result.structuredContent).toMatchObject({
+        members: [],
+        notice: expect.stringContaining('whole name query'),
+      });
+      expect(textContent(result)).toContain('whole name query');
+      expect(textContent(result)).not.toContain('matched every word');
+    }
+  });
+  it.each([
     [undefined, {}, "Language eq 'DE' and (Active eq true)"],
     ['current', {}, "Language eq 'DE' and (Active eq true)"],
     ['former', {}, "Language eq 'DE' and (Active eq false)"],
@@ -262,10 +302,16 @@ describe('chparl_search_members', () => {
   it.each([
     ['n', 'N', 1],
     ['Nationalrat', 'N', 1],
+    ['nR', 'N', 1],
+    ['cN', 'N', 1],
     ['Conseil national', 'N', 1],
     ['Consiglio nazionale', 'N', 1],
     ['s', 'S', 2],
     ['Ständerat', 'S', 2],
+    ['sR', 'S', 2],
+    ['cE', 'S', 2],
+    ['cS', 'S', 2],
+    ['sTaEnDeRaT', 'S', 2],
     ['Conseil des États', 'S', 2],
     ['Conseil des Etats', 'S', 2],
     ['Consiglio degli Stati', 'S', 2],
@@ -326,7 +372,7 @@ describe('chparl_search_members', () => {
       },
     });
     expect(new URL(http.calls[0]?.request.url ?? '').searchParams.get('$filter')).toBe(
-      "Language eq 'FR' and (Active eq false and (substringof('D''Essai & Étoile',FirstName) or substringof('D''Essai & Étoile',LastName) or substringof('D''Essai & Étoile',OfficialName)) and Council eq 2 and Canton eq 7 and Party eq 8 and ParlGroupNumber eq 9)",
+      "Language eq 'FR' and (Active eq false and (substringof('D''Essai',FirstName) or substringof('D''Essai',LastName) or substringof('D''Essai',OfficialName)) and (substringof('&',FirstName) or substringof('&',LastName) or substringof('&',OfficialName)) and (substringof('Étoile',FirstName) or substringof('Étoile',LastName) or substringof('Étoile',OfficialName)) and Council eq 2 and Canton eq 7 and Party eq 8 and ParlGroupNumber eq 9)",
     );
     expectMemberParity(result);
   });

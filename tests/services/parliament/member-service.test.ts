@@ -66,7 +66,7 @@ describe('MemberService', () => {
     });
     const url = new URL(http.calls[0]?.request.url ?? '');
     expect(url.searchParams.get('$filter')).toBe(
-      "Language eq 'FR' and (Active eq false and (substringof('D''Essai & Étoile',FirstName) or substringof('D''Essai & Étoile',LastName) or substringof('D''Essai & Étoile',OfficialName)) and Council eq 2 and Canton eq 7 and Party eq 8 and ParlGroupNumber eq 9)",
+      "Language eq 'FR' and (Active eq false and (substringof('D''Essai',FirstName) or substringof('D''Essai',LastName) or substringof('D''Essai',OfficialName)) and (substringof('&',FirstName) or substringof('&',LastName) or substringof('&',OfficialName)) and (substringof('Étoile',FirstName) or substringof('Étoile',LastName) or substringof('Étoile',OfficialName)) and Council eq 2 and Canton eq 7 and Party eq 8 and ParlGroupNumber eq 9)",
     );
     expect(url.searchParams.get('$skip')).toBe('4');
     expect(url.searchParams.get('$top')).toBe('3');
