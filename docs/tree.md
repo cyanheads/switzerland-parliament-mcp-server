@@ -1,6 +1,6 @@
 # switzerland-parliament-mcp-server - Directory Structure
 
-Generated on: 2026-11-16 01:55:31
+Generated on: 2026-12-10 08:33:13
 
 ```text
 switzerland-parliament-mcp-server/
@@ -160,6 +160,7 @@ switzerland-parliament-mcp-server/
 │   │       ├── business-cursor.ts
 │   │       ├── business-model.ts
 │   │       ├── business-relations.ts
+│   │       ├── business-roles.ts
 │   │       ├── business-service.ts
 │   │       ├── business-text.ts
 │   │       ├── canton-mapping.ts
@@ -172,7 +173,10 @@ switzerland-parliament-mcp-server/
 │   │       ├── reference-model.ts
 │   │       ├── static-reference.ts
 │   │       ├── status-catalog.ts
+│   │       ├── transcript-lookup.ts
+│   │       ├── transcript-match.ts
 │   │       ├── transcript-model.ts
+│   │       ├── transcript-roll-calls.ts
 │   │       ├── transcript-service.ts
 │   │       ├── vote-model.ts
 │   │       ├── vote-service.ts
@@ -190,11 +194,13 @@ switzerland-parliament-mcp-server/
 │   ├── mcp-server/
 │   │   └── tools/
 │   │       ├── business-detail.test.ts
+│   │       ├── business-roles.test.ts
 │   │       ├── business-search.test.ts
 │   │       ├── date-ranges.test.ts
 │   │       ├── list-reference.test.ts
 │   │       ├── member-tools.test.ts
 │   │       ├── parliament-format.test.ts
+│   │       ├── transcript-enrichment.test.ts
 │   │       ├── transcripts.test.ts
 │   │       └── votes.test.ts
 │   ├── prompts/
@@ -207,6 +213,7 @@ switzerland-parliament-mcp-server/
 │   │       ├── normalization.test.ts
 │   │       ├── odata-client.test.ts
 │   │       ├── reference.test.ts
+│   │       ├── transcript-roll-calls.test.ts
 │   │       ├── transcript-service.test.ts
 │   │       ├── vote-service.test.ts
 │   │       └── workflow.test.ts

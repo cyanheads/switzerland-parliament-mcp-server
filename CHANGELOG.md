@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.2.3](changelog/0.2.x/0.2.3.md) — 2026-12-10
+
+Published business roles, full-name member search, and roll-call links from Bulletin vote announcements.
+
 ## [0.2.2](changelog/0.2.x/0.2.2.md) — 2026-11-28
 
 Council and committee decisions and gazette citations in chparl_get_business, a passage type filter for chparl_search_transcripts, author searches that return a page before the deadline, and past-end pages for offsets above 2,147,483,647.
