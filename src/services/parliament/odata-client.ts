@@ -66,6 +66,7 @@ export type ParliamentEntity =
   | 'MemberCouncilHistory'
   | 'MemberCommitteeHistory'
   | 'MemberParlGroup'
+  | 'MemberParlGroupHistory'
   | 'MemberParty'
   | 'Council'
   | 'Canton'
@@ -152,7 +153,33 @@ const SEMANTIC_OPTIONS = [
   '$inlinecount',
 ] as const;
 const RETRY_STATUSES = new Set([408, 429, 500, 502, 503, 504]);
+const MAX_RETRY_DELAY_MS = 2_000;
+const MAX_OPTIONAL_COOLDOWN_MS = 10_000;
 const FIELD_PATH = /^[A-Za-z][A-Za-z0-9]*(?:\/[A-Za-z][A-Za-z0-9]*)*$/;
+
+// All clients call the same fixed origin. Only a real HTTP 429 extends the optional cooldown.
+let optionalCooldownUntil = 0;
+
+function isRateLimit(error: unknown): error is McpError {
+  return error instanceof McpError && error.data?.status === 429;
+}
+
+function observeRateLimit(error: McpError): void {
+  const header = error.data?.retryAfter;
+  let delayMs = MAX_RETRY_DELAY_MS;
+  if (typeof header === 'string') {
+    if (/^\d+$/.test(header)) {
+      delayMs = Number(header) * 1_000;
+    } else if (/^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)/i.test(header)) {
+      const dateMs = Date.parse(header);
+      if (Number.isFinite(dateMs)) delayMs = Math.max(0, dateMs - Date.now());
+    }
+  }
+  optionalCooldownUntil = Math.max(
+    optionalCooldownUntil,
+    performance.now() + Math.min(delayMs, MAX_OPTIONAL_COOLDOWN_MS),
+  );
+}
 
 /**
  * Build only verified service paths and allowlisted options, always constraining metadata language.
@@ -319,6 +346,13 @@ function continuationIdentity(url: URL): string {
 
 /** A typed network seam; validates complete bodies and never returns raw .NET error payloads. */
 export class ODataClient {
+  readonly #shedDuringRateLimit: boolean;
+
+  /** Optional reads can yield capacity to required reads after any client receives a 429. */
+  constructor({ shedDuringRateLimit = false } = {}) {
+    this.#shedDuringRateLimit = shedDuringRateLimit;
+  }
+
   #read<T>(
     url: URL,
     entity: ParliamentEntity,
@@ -337,6 +371,15 @@ export class ODataClient {
     return withRetry(
       async (attempt) => {
         remainingWorkflowMs(workflow);
+        if (this.#shedDuringRateLimit && performance.now() < optionalCooldownUntil) {
+          throw new McpError(
+            JsonRpcErrorCode.RateLimited,
+            'Parliament is in a rate-limit cooldown.',
+            {
+              reason: 'optional_lookup_rate_limit_cooldown',
+            },
+          );
+        }
         let response: Response;
         try {
           response = await fetchWithTimeout(
@@ -352,6 +395,7 @@ export class ODataClient {
             },
           );
         } catch (error) {
+          if (isRateLimit(error)) observeRateLimit(error);
           remainingWorkflowMs(workflow);
           throw safeHttpFailure(error, entity);
         }
@@ -406,8 +450,9 @@ export class ODataClient {
         deadlineMs,
         maxRetries: 1,
         baseDelayMs: 500,
-        maxDelayMs: 2000,
-        isTransient,
+        maxDelayMs: MAX_RETRY_DELAY_MS,
+        isTransient: (error) =>
+          isTransient(error) && !(this.#shedDuringRateLimit && isRateLimit(error)),
       },
     );
   }

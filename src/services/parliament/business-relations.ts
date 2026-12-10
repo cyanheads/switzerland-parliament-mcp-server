@@ -399,7 +399,7 @@ export const PublicationRowSchema = BusinessSectionItemSchema.pick({
 /** Relationship sections accepted by the direct paged reader. */
 export type BusinessRelationshipSection = Exclude<
   z.infer<typeof BusinessSectionSchema>,
-  'overview' | 'texts'
+  'overview' | 'texts' | 'roles'
 >;
 
 type Definition = {

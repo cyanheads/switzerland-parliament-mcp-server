@@ -22,6 +22,7 @@ import {
   StatusHistoryRowSchema,
   SubjectRowSchema,
 } from '@/services/parliament/business-relations.js';
+import { BusinessRoleRowSchema, listBusinessRoles } from '@/services/parliament/business-roles.js';
 import { businessOverview, resolveBusiness } from '@/services/parliament/business-service.js';
 import {
   BusinessTextDocumentSchema,
@@ -106,7 +107,7 @@ const EnrichmentSchema = z.object({
 /** Read independently addressable business sections without implying relationship completeness. */
 export const getBusinessTool = tool('chparl_get_business', {
   description:
-    "Read a Swiss parliamentary business by canonical eight-digit businessId or exact published short number. Choose overview for metadata and available text sizes; texts for original published text, automatically outlined when several fields exceed the disclosure budget; or status_history, bills, related_business, preconsultations, subjects, resolutions, or publications for independently paged relationships. resolutions lists the recorded decisions of each council and committee on every bill, with Parliament's procedural notes, as published; publications lists the Federal Gazette and Official Compilation citations of drafts, opinions, and adopted texts, with referendum deadlines: each citation belongs to the requested language edition, and no text is returned. textFields selects complete original fields only in texts, even when large. Paging applies only to relationships. Use subjects to narrow chparl_search_transcripts: each debate subject carries its meeting date, council, and session, so pick the subjectId to search; source text and HTML remain unchanged.",
+    "Read a Swiss parliamentary business by canonical eight-digit businessId or exact published short number. Choose overview for metadata and available text sizes; texts for original published text, automatically outlined when several fields exceed the disclosure budget; or status_history, bills, related_business, preconsultations, subjects, resolutions, publications, or roles for independently paged relationships. roles lists each published role, including authors and co-signatories, with the recorded actor and the member's group at submission when unambiguous. resolutions lists the recorded decisions of each council and committee on every bill, with Parliament's procedural notes, as published; publications lists the Federal Gazette and Official Compilation citations of drafts, opinions, and adopted texts, with referendum deadlines: each citation belongs to the requested language edition, and no text is returned. textFields selects complete original fields only in texts, even when large. Paging applies only to relationships. Use subjects to narrow chparl_search_transcripts: each debate subject carries its meeting date, council, and session, so pick the subjectId to search; source text and HTML remain unchanged.",
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
     businessId: BusinessIdentifierSchema.describe(
@@ -184,6 +185,12 @@ export const getBusinessTool = tool('chparl_get_business', {
       .optional()
       .describe(
         'Federal Gazette and Official Compilation citations for every bill of the business, in publicationDate and billNumber order; each citation is valid only in its language edition, and Official Compilation coverage is partial.',
+      ),
+    roles: z
+      .array(BusinessRoleRowSchema)
+      .optional()
+      .describe(
+        'Published roles in role code and row GUID order, with source actor identities and historical member groups at submission when known.',
       ),
     provenance: ProvenanceSchema,
   }),
@@ -275,13 +282,16 @@ export const getBusinessTool = tool('chparl_get_business', {
         ctx.enrich(enrichment);
         return output;
       }
-      const result = await listBusinessSection(
-        business.businessId,
-        input.section,
-        input.language,
-        paging,
-        workflow,
-      );
+      const result =
+        input.section === 'roles'
+          ? await listBusinessRoles(business, input.language, paging, workflow)
+          : await listBusinessSection(
+              business.businessId,
+              input.section,
+              input.language,
+              paging,
+              workflow,
+            );
       const key = {
         status_history: 'statusHistory',
         bills: 'bills',
@@ -290,6 +300,7 @@ export const getBusinessTool = tool('chparl_get_business', {
         subjects: 'subjects',
         resolutions: 'resolutions',
         publications: 'publications',
+        roles: 'roles',
       }[input.section];
       const notice = joinNotices(
         clampNotice(requestedLimit, paging.limit),
