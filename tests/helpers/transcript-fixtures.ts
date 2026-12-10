@@ -128,7 +128,7 @@ export const companyLawSubjects = (
  * `Subjects/Meetings/*` navigation predicates as the source does: Council and IdSession by equality,
  * Date against inclusive datetime day bounds. Without `withCount` the page carries no `__count`.
  */
-export function companyLawSubjectPage(url: URL, withCount = true) {
+export function companyLawSubjectPage(url: URL, withCount = true): Response {
   const filter = url.searchParams.get('$filter') ?? '';
   const council = /Subjects\/Meetings\/Council eq (\d+)/.exec(filter)?.[1];
   const sessionId = /Subjects\/Meetings\/IdSession eq (\d+)/.exec(filter)?.[1];
@@ -161,7 +161,7 @@ export function requestedSubjects(url: URL): string[] {
 }
 
 /** Answer a SubjectBusiness lookup page from `mappings`, keeping only the requested subjects. */
-export function subjectBusinessPage(url: URL, mappings: readonly Record<string, unknown>[]) {
+export function subjectBusinessPage(url: URL, mappings: readonly Record<string, unknown>[]): Response {
   const requested = new Set(requestedSubjects(url));
   const matching = mappings.filter((row) => requested.has(String(row.IdSubject)));
   const offset = Number(url.searchParams.get('$skip'));
