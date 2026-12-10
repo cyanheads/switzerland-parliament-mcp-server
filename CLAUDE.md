@@ -2,7 +2,7 @@
 
 **Server:** switzerland-parliament-mcp-server
 **Version:** 0.2.2
-**Framework:** [@cyanheads/mcp-ts-core](https://www.npmjs.com/package/@cyanheads/mcp-ts-core) `^0.13.24`
+**Framework:** [@cyanheads/mcp-ts-core](https://www.npmjs.com/package/@cyanheads/mcp-ts-core) `^0.13.26`
 **Engines:** Bun ≥1.4.4, Node ≥24.0.0
 **MCP SDK:** `@modelcontextprotocol/server` ^2.4.0
 **Zod:** ^4.6.7
@@ -48,7 +48,11 @@ Tailor suggestions to what's actually missing or stale — don't recite the full
 
 All seven tools are read-only, idempotent public-source lookups. Definitions live in `src/mcp-server/tools/definitions/`, register directly in `src/index.ts`, and use `chparl_` names.
 
-`chparl_search_business` discovers canonical IDs by title, submitter, topic `tagId`, committee role, or a member's `personNumber` and `role` (the role routes read `BusinessRole`); `chparl_get_business` reads one section at a time, and its `subjects` rows carry their meeting's date, council, and session; `resolutions` reads `Resolution` through `Bills/BusinessNumber` (it has no BusinessNumber), and `publications` reads `Objective`. `chparl_get_votes` discovers roll calls by business/session, reads a person's voting history directly (rows carry the roll call's subject and yes/no meanings), or selects a roll call for member decisions and complete group counts. `chparl_search_transcripts` runs in debate order and joins business through debate subjects, re-reading a business over 20 subjects against the call's `council`, `sessionId`, and date bounds before refusing it; it maps passages back through a best-effort `subjectBusinesses` lookup (batched by encoded length, its own 10-second bound, degrading with a notice on any upstream failure; only cancellation, the workflow deadline, or a programmer error fail the call). Member workflows use `PersonNumber`, the key `Person`, `MemberCouncil`, and `BusinessRole.MemberCouncilNumber` share. `chparl_search_members` with `committeeId` pages that committee's current `MemberCommittee` memberships through the `MembersCouncil` expansion; `membership` `former`/`all` fails as `incompatible_fields`, and `committeeFound` separates an unknown committee from an empty roster. With `asOf` it reads `MemberCommitteeHistory` for the roster on a past day, and `interest` searches `PersonInterest` declarations instead of affiliations. `chparl_get_member` section `committees` holds current memberships and `committee_history` the past-and-current ledger.
+`chparl_search_business` discovers canonical IDs by title, submitter, topic `tagId`, committee role, or a member's `personNumber` and `role` (the role routes read `BusinessRole`); `chparl_get_business` reads one section at a time, and its `subjects` rows carry their meeting's date, council, and session; `resolutions` reads `Resolution` through `Bills/BusinessNumber` (it has no BusinessNumber), `publications` reads `Objective`, and `roles` preserves each `BusinessRole` row. `memberGroupAtSubmission` uses `MemberParlGroupHistory` when that history establishes one group on the submission day. `chparl_get_votes` discovers roll calls by business/session, reads a person's voting history directly (rows carry the roll call's subject and yes/no meanings), or selects a roll call for member decisions and complete group counts. `chparl_search_transcripts` runs in debate order and joins business through debate subjects, re-reading a business over 20 subjects against the call's `council`, canonical numeric `sessionId`, and date bounds before refusing it; it maps passages back through a best-effort `subjectBusinesses` lookup (batched by encoded length, its own 10-second bound, degrading with a notice on any upstream failure; only cancellation, the workflow deadline, or a programmer error fail the call). Member workflows use `PersonNumber`, the key `Person`, `MemberCouncil`, and `BusinessRole.MemberCouncilNumber` share. `chparl_search_members` with `committeeId` pages that committee's current `MemberCommittee` memberships through the `MembersCouncil` expansion; `membership` `former`/`all` fails as `incompatible_fields`, and `committeeFound` separates an unknown committee from an empty roster. With `asOf` it reads `MemberCommitteeHistory` for the roster on a past day, and `interest` searches `PersonInterest` declarations instead of affiliations. `chparl_get_member` section `committees` holds current memberships and `committee_history` the past-and-current ledger.
+
+`chparl_search_transcripts` preserves the Bulletin's exact session spelling. It accepts text queries scoped by business, subject, session, or a closed date range of at most 31 days. Metadata query results can include a visible `match` preview. The bounded roll-call lookup joins delivered Nationalrat announcements by canonical session ID and registration and supplies `rollCallVoteId` only on a unique match. Passage and vote times with a published offset use whole seconds. Preserve timezone-free fallback precision.
+
+`chparl_search_members` matches distinct query words across name fields on all four source routes. If the expanded query exceeds the OData request limit, use the whole-query predicate and disclose it on both surfaces. `chparl_list_reference` topic `sessions` uses `onDate` for overlap with one day and `dateFrom` / `dateTo` for containment.
 
 `chparl_list_reference` resolves source codes before discovery. For example:
 
@@ -218,7 +222,7 @@ Available skills:
 | `bun run audit:fix` | `bun audit fix` — upgrade vulnerable packages to the lowest safe version within existing ranges (`--dry-run` previews, `--latest` rewrites ranges). First response when `devcheck` flags a transitive advisory; then `bun update <name>`, then `bun dedupe` |
 | `bun run audit:refresh` | Delete `bun.lock` and reinstall. Last resort after `audit:fix`, `bun update <name>`, and `bun dedupe` — re-resolves every ranged dep (the framework pin included) and rewrites the lockfile as `lockfileVersion: 2` |
 | `bun run lint:mcp` | Run the MCP definition linter standalone (rule catalog: `api-linter` skill) |
-| `bun run lint:packaging` | Packaging checks — registry/bundle env parity, MCPB exclusions, plugin manifests, and published skills (run by devcheck) |
+| `bun run lint:packaging` | Checks package author, registry/bundle env parity, MCPB exclusions, plugin manifests, and published skills (run by devcheck) |
 | `bun run list-skills` | Print the skill registry |
 | `bun run tree` | Generate directory structure doc |
 | `bun run format` | Auto-fix formatting (safe fixes only) |
@@ -244,7 +248,9 @@ Available skills:
 
 **Adding an env var requires both files:** `server.json` (registry discovery, `environmentVariables[]`) and `manifest.json` (bundle install UX, `mcp_config.env` + `user_config`). `lint:packaging` (run by `devcheck`) verifies the env var names match, that every `user_config` option is wired into `mcp_config.env` as `"X": "${user_config.X}"` (the host substitutes nothing else — `"${X}"` reaches the server as that literal string), and that an optional string option carries `"default": ""`.
 
-**README install badges** (Claude Desktop `.mcpb`, Cursor, VS Code) and the `base64` / `encodeURIComponent` config-generation commands are ship-time concerns — run the `polish-docs-meta` skill, which carries the badge format, layout, and generation snippets in `framework-skills/polish-docs-meta/references/readme.md`.
+**README install badges** (Claude Desktop `.mcpb`, Codex, GitHub Copilot) and the `encodeURIComponent` config-generation command are covered in `framework-skills/polish-docs-meta/references/readme.md`.
+
+**Usage reports** use the receiver configured in `createApp()` at `https://telemetry.cyanheads.com/v1/reports`. Local operators opt in with `MCP_USAGE_REPORTING=true`. The hosted service uses OpenTelemetry.
 
 ---
 
@@ -297,7 +303,7 @@ import { withWorkflow } from '@/services/parliament/workflow.js';
 
 ## Checklist
 
-- [ ] Tool-facing Zod schemas: all fields have `.describe()`, only JSON-Schema-serializable types (no `z.custom()`, `z.date()`, `z.transform()`, `z.bigint()`, `z.symbol()`, `z.void()`, `z.map()`, `z.set()`, `z.function()`, `z.nan()`)
+- [ ] Tool-facing Zod schemas: all fields have `.describe()` and use JSON-Schema-serializable types (no `z.custom()`, `z.date()`, `z.bigint()`, `z.symbol()`, `z.void()`, `z.map()`, `z.set()`, `z.function()`, `z.nan()`). An input transform advertises its input type. Outputs cannot use transforms.
 - [ ] Optional nested objects: handler guards for empty inner values from form-based clients (`if (input.obj?.field && ...)`, not just `if (input.obj)`). When regex/length constraints matter, use `z.union([z.literal(''), z.string().regex(...).describe(...)])` — literal variants are exempt from `describe-on-fields`.
 - [ ] JSDoc `@fileoverview` + `@module` on every file
 - [ ] `ctx.log` for logging, `ctx.state` for storage
