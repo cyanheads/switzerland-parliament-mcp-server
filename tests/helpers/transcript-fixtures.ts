@@ -161,7 +161,10 @@ export function requestedSubjects(url: URL): string[] {
 }
 
 /** Answer a SubjectBusiness lookup page from `mappings`, keeping only the requested subjects. */
-export function subjectBusinessPage(url: URL, mappings: readonly Record<string, unknown>[]): Response {
+export function subjectBusinessPage(
+  url: URL,
+  mappings: readonly Record<string, unknown>[],
+): Response {
   const requested = new Set(requestedSubjects(url));
   const matching = mappings.filter((row) => requested.has(String(row.IdSubject)));
   const offset = Number(url.searchParams.get('$skip'));
