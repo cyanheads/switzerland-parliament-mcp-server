@@ -10,6 +10,7 @@ import {
   type Language,
   MetadataLanguageSchema,
   RawDate,
+  RawDateWithOffsetSeconds,
   RawId,
   RawInt32,
   RawLanguage,
@@ -87,7 +88,7 @@ export const RawVoteSchema = z.object({
   MeaningYes: RawText,
   MeaningNo: RawText,
   VoteEnd: RawDate,
-  VoteEndWithTimezone: RawDate,
+  VoteEndWithTimezone: RawDateWithOffsetSeconds,
 });
 
 /** Validated vote metadata. */
@@ -108,7 +109,7 @@ export const RawVotingSchema = z.object({
   MeaningYes: RawText,
   MeaningNo: RawText,
   VoteEnd: RawDate,
-  VoteEndWithTimezone: RawDate,
+  VoteEndWithTimezone: RawDateWithOffsetSeconds,
   PersonNumber: RawInt32,
   FirstName: RawText,
   LastName: RawText,
@@ -161,7 +162,7 @@ export const VoteSummarySchema = z
     endTime: z
       .string()
       .optional()
-      .describe('Published vote end time, retaining the source offset when supplied.'),
+      .describe('Published vote end time. With a source offset, precision is whole seconds.'),
   })
   .describe('One Nationalrat roll call, without per-member enrichment.');
 
@@ -216,7 +217,7 @@ export const MemberDecisionSchema = z
       .string()
       .optional()
       .describe(
-        'History only: published vote end time, retaining its source offset when supplied.',
+        'History only: published vote end time. With a source offset, precision is whole seconds.',
       ),
     personNumber: z
       .string()

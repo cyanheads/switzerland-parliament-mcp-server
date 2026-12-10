@@ -35,6 +35,12 @@ export const Int32IdSchema = z
   .regex(/^[1-9]\d*$/, { abort: true })
   .refine((value) => BigInt(value) <= 2_147_483_647n, 'Identifier exceeds the signed Int32 range.');
 
+/** Bulletin IdSession preserves leading zeroes even though its numeric value fits an Int32. */
+export const BulletinSessionIdSchema = z
+  .string()
+  .regex(/^0*[1-9]\d*$/, { abort: true })
+  .refine((value) => BigInt(value) <= 2_147_483_647n, 'Session exceeds the signed Int32 range.');
+
 /** Positive signed Int64 identifier; never converted through JavaScript Number. */
 export const Int64IdSchema = z
   .string()
@@ -112,6 +118,12 @@ export const RawText = z.string().nullish();
 
 /** Nullable or absent OData DateTime, normalized once at the network edge without an invented timezone. */
 export const RawDate = z.string().transform(normalizeODataDate).nullish();
+
+/** Parliament's offset fields can lose fractional seconds on a repeat read. Keep the offset and stabilize the precision. */
+export const RawDateWithOffsetSeconds = z
+  .string()
+  .transform((value) => normalizeODataDate(value).replace(/\.\d{3}(?=[+-]\d{2}:\d{2}$)/, '.000'))
+  .nullish();
 
 const encoder = new TextEncoder();
 

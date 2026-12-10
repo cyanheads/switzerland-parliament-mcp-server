@@ -17,6 +17,7 @@ import {
   odataInt64,
   odataString,
   optionalString,
+  RawDateWithOffsetSeconds,
 } from '@/services/parliament/normalization.js';
 
 describe('Parliament input and OData scalars', () => {
@@ -74,6 +75,18 @@ describe('Parliament input and OData scalars', () => {
     '/Date(no)/',
   ])('rejects malformed source date %s', (value) => {
     expect(() => normalizeODataDate(value)).toThrow();
+    expect(() => RawDateWithOffsetSeconds.parse(value)).toThrow();
+  });
+
+  it.each([
+    ['/Date(-1-0330)/', '1969-12-31T18:29:59.000-05:30'],
+    ['/Date(937+0090)/', '1970-01-01T01:30:00.000+01:30'],
+    ['/Date(937-0000)/', '1970-01-01T00:00:00.000-00:00'],
+    ['/Date(937)/', '1970-01-01T00:00:00.937'],
+    [null, null],
+    [undefined, undefined],
+  ])('stabilizes only offset-bearing source dates (%s)', (value, expected) => {
+    expect(RawDateWithOffsetSeconds.parse(value)).toBe(expected);
   });
 
   it.each([20230229, 20241301, 123, 202401001])(

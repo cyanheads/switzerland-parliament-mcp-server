@@ -37,6 +37,41 @@ beforeEach(() => {
 afterEach(() => http.restore());
 
 describe('chparl_get_votes', () => {
+  it.each([false, true])(
+    'reports stable vote seconds from headers, discovery and history (cached=%s)',
+    async (cached) => {
+      const end = {
+        VoteEnd: '/Date(1608281107869)/',
+        VoteEndWithTimezone: cached ? '/Date(1608281107000+0060)/' : '/Date(1608281107870+0060)/',
+      };
+      votes = [{ ...voteRow, IdSession: 5107, ...end }];
+      members = [{ ...votingRow(1), ...end }];
+      const expected = '2020-12-18T09:45:07.000+01:00';
+      const discovery = await runToolContract(getVotesTool, { sessionId: '5107' });
+      const history = await runToolContract(getVotesTool, {
+        mode: 'members',
+        personNumber: '1001',
+      });
+      http.reset();
+      http.route({
+        match: () => true,
+        respond: (request) =>
+          Response.json({
+            d: new URL(request.url).pathname.startsWith('/odata.svc/Vote(')
+              ? votes[0]
+              : { results: members, __count: '1' },
+          }),
+      });
+      const groups = await runToolContract(getVotesTool, { mode: 'groups', voteId: '500' });
+      expect([
+        WireSchema.parse(discovery.structuredContent).votes?.[0]?.endTime,
+        WireSchema.parse(history.structuredContent).members?.[0]?.endTime,
+        WireSchema.parse(groups.structuredContent).vote?.endTime,
+      ]).toEqual([expected, expected, expected]);
+      for (const result of [discovery, history, groups]) expectVoteParity(result);
+    },
+  );
+
   it('keeps selected-vote member projections lean while retaining context in the vote header', async () => {
     members = [
       {
