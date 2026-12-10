@@ -7,18 +7,22 @@ import { z } from '@cyanheads/mcp-ts-core';
 import { serializationError } from '@cyanheads/mcp-ts-core/errors';
 import { BusinessTextReferenceSchema, businessTextReferences } from './business-text.js';
 import {
+  Int32IdSchema,
   Int64IdSchema,
   type Language,
   MetadataLanguageSchema,
   normalizeMeetingDate,
   odataInt64,
   RawDate,
+  RawDateWithOffsetSeconds,
+  RawId,
   RawInt32,
   RawLanguage,
   RawText,
   utf8ByteLength,
 } from './normalization.js';
 import { odataEntityUrl } from './odata-client.js';
+import { transcriptMatch } from './transcript-match.js';
 
 /** Text remains selected in metadata mode so its actual UTF-8 size can be measured. */
 export const TRANSCRIPT_FIELDS = [
@@ -67,8 +71,8 @@ export const RawTranscriptSchema = z.object({
   SortOrder: RawInt32,
   Start: RawDate,
   End: RawDate,
-  StartTimeWithTimezone: RawDate,
-  EndTimeWithTimezone: RawDate,
+  StartTimeWithTimezone: RawDateWithOffsetSeconds,
+  EndTimeWithTimezone: RawDateWithOffsetSeconds,
   LanguageOfText: RawText,
   VoteId: RawText,
   VoteBusinessNumber: RawInt32,
@@ -125,11 +129,11 @@ export const TranscriptSchema = z
     startTime: z
       .string()
       .optional()
-      .describe('Published passage start, retaining a source offset when supplied.'),
+      .describe('Published passage start. With a source offset, precision is whole seconds.'),
     endTime: z
       .string()
       .optional()
-      .describe('Published passage end, retaining a source offset when supplied.'),
+      .describe('Published passage end. With a source offset, precision is whole seconds.'),
     languageOfText: z
       .string()
       .optional()
@@ -140,8 +144,14 @@ export const TranscriptSchema = z
       .string()
       .optional()
       .describe(
-        'Original VoteId string when the passage announces a vote; it equals the roll call registrationNumber in chparl_get_votes votes mode, not its voteId.',
+        'Original Bulletin VoteId string, used as a registration number. Use rollCallVoteId for chparl_get_votes.',
       ),
+    registrationNumber: RawId.optional().describe(
+      'Numeric Bulletin registration on a vote announcement when its source VoteId is a positive Int32 decimal string.',
+    ),
+    rollCallVoteId: Int32IdSchema.optional().describe(
+      'Unique Nationalrat Vote.ID matching the session and registration number. Pass it as voteId to chparl_get_votes members or groups mode.',
+    ),
     businessId: z
       .string()
       .optional()
@@ -156,6 +166,23 @@ export const TranscriptSchema = z
       .optional()
       .describe(
         'Actual original Text UTF-8 byte length, including zero for an existing empty string.',
+      ),
+    match: z
+      .object({
+        excerpt: z
+          .string()
+          .describe('Plain-text context around the first visible match, up to 160 characters.'),
+        count: z
+          .number()
+          .int()
+          .positive()
+          .describe(
+            'Count of non-overlapping case-insensitive literal matches in the visible passage.',
+          ),
+      })
+      .optional()
+      .describe(
+        'Visible match preview for metadata text-query results. Absent when the query has no visible literal match.',
       ),
     text: z
       .string()
@@ -180,11 +207,16 @@ export function normalizeTranscript(
   raw: RawTranscript,
   language: Language,
   includeText: boolean,
+  query?: string,
 ): Transcript {
   if (raw.Language !== language.toUpperCase())
     throw serializationError('Parliament returned a passage in a different metadata language.');
   const startTime = raw.StartTimeWithTimezone ?? raw.Start;
   const endTime = raw.EndTimeWithTimezone ?? raw.End;
+  const registration =
+    raw.Type === 2 && raw.VoteId != null ? Int32IdSchema.safeParse(raw.VoteId) : undefined;
+  const match =
+    !includeText && query !== undefined && raw.Text ? transcriptMatch(raw.Text, query) : undefined;
   return {
     transcriptId: raw.ID,
     metadataLanguage: language,
@@ -206,12 +238,14 @@ export function normalizeTranscript(
     ...(endTime != null && { endTime }),
     ...(raw.LanguageOfText != null && { languageOfText: raw.LanguageOfText }),
     ...(raw.VoteId != null && { voteId: raw.VoteId }),
+    ...(registration?.success && { registrationNumber: Number(registration.data) }),
     ...(raw.VoteBusinessNumber != null && { businessId: String(raw.VoteBusinessNumber) }),
     ...(raw.VoteBusinessShortNumber != null && {
       businessShortNumber: raw.VoteBusinessShortNumber,
     }),
     ...(raw.Text != null && {
       textSizeBytes: utf8ByteLength(raw.Text),
+      ...(match && { match }),
       ...(includeText && { text: raw.Text, references: businessTextReferences(raw.Text) }),
     }),
   };

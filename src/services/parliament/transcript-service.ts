@@ -4,14 +4,10 @@
  */
 
 import { z } from '@cyanheads/mcp-ts-core';
-import {
-  JsonRpcErrorCode,
-  McpError,
-  serializationError,
-  validationError,
-} from '@cyanheads/mcp-ts-core/errors';
+import { serializationError, validationError } from '@cyanheads/mcp-ts-core/errors';
 import { resolveBusiness } from './business-service.js';
 import {
+  Int32IdSchema,
   Int64IdSchema,
   type Language,
   odataDay,
@@ -31,6 +27,11 @@ import {
   type ODataQuery,
   queryStringBytes,
 } from './odata-client.js';
+import type { Source } from './provenance.js';
+import {
+  boundedTranscriptLookup,
+  type TranscriptLookupUnavailableReason,
+} from './transcript-lookup.js';
 import {
   normalizeTranscript,
   RawTranscriptSchema,
@@ -39,7 +40,8 @@ import {
   type Transcript,
   type TranscriptFilters,
 } from './transcript-model.js';
-import { remainingWorkflowMs, type WorkflowContext } from './workflow.js';
+import { resolveTranscriptRollCalls } from './transcript-roll-calls.js';
+import type { WorkflowContext } from './workflow.js';
 
 const client = new ODataClient();
 const RawSubjectSchema = z.object({
@@ -58,9 +60,6 @@ type RawSubjectBusiness = z.infer<typeof RawSubjectBusinessSchema>;
 const SUBJECT_BATCH_MAX_IDS = 50;
 /** SubjectBusiness rows per page request while draining a batch. */
 const SUBJECT_PAGE_ROWS = 1000;
-/** The subject lookup's own bound, and the minimum it leaves of the workflow deadline. */
-const SUBJECT_LOOKUP_BOUND_MS = 10_000;
-const SUBJECT_LOOKUP_DEADLINE_MARGIN_MS = 1_000;
 
 /**
  * Debate order: meeting day, sitting, subject, then speaking order within the subject. `SortOrder`
@@ -171,8 +170,9 @@ function meetingPredicates(filters: TranscriptFilters): string[] {
   const predicates: string[] = [];
   if (filters.council !== undefined)
     predicates.push(`Subjects/Meetings/Council eq ${MEETING_COUNCIL[filters.council]}`);
-  if (filters.sessionId !== undefined)
-    predicates.push(`Subjects/Meetings/IdSession eq ${odataInt32(filters.sessionId)}`);
+  const meetingSession = Int32IdSchema.safeParse(filters.sessionId);
+  if (meetingSession.success)
+    predicates.push(`Subjects/Meetings/IdSession eq ${meetingSession.data}`);
   if (filters.dateFrom !== undefined)
     predicates.push(`Subjects/Meetings/Date ge ${odataDay(filters.dateFrom)}`);
   if (filters.dateTo !== undefined)
@@ -250,22 +250,62 @@ export async function searchTranscripts(
   );
   return {
     ...page,
-    items: page.items.map((row) => normalizeTranscript(row, filters.language, filters.includeText)),
+    items: page.items.map((row) =>
+      normalizeTranscript(row, filters.language, filters.includeText, filters.query),
+    ),
     ...(filters.businessId !== undefined && { scopeFound: true }),
   };
 }
 
-/** Why a best-effort subject lookup returned no businesses. */
-export type SubjectLookupUnavailableReason =
-  | 'rate_limited'
-  | 'upstream_unavailable'
-  | 'unexpected_response'
-  | 'bound_expired';
-
 /** A resolved lookup lists every requested subject in request order; an unavailable one says why. */
 export type SubjectBusinessLookup =
   | { readonly status: 'resolved'; readonly entries: SubjectBusinesses[] }
-  | { readonly status: 'unavailable'; readonly reason: SubjectLookupUnavailableReason };
+  | { readonly status: 'unavailable'; readonly reason: TranscriptLookupUnavailableReason };
+
+/**
+ * Resolve optional passage relationships concurrently. Each keeps its own sources until both
+ * settle so provenance records the subject and roll-call lookups in a stable order.
+ */
+export async function enrichTranscripts(
+  transcripts: Transcript[],
+  language: Language,
+  workflow: WorkflowContext,
+) {
+  const subjectIds = [
+    ...new Set(
+      transcripts.flatMap((passage) =>
+        passage.subjectId === undefined ? [] : [passage.subjectId],
+      ),
+    ),
+  ];
+  const subjectSources: Source[] = [];
+  const rollCallSources: Source[] = [];
+  const [subjectLookup, rollCallLookup] = await Promise.allSettled([
+    resolveSubjectBusinesses(subjectIds, language, { ...workflow, sources: subjectSources }),
+    resolveTranscriptRollCalls(transcripts, language, { ...workflow, sources: rollCallSources }),
+  ]);
+  if (subjectLookup.status === 'rejected') throw subjectLookup.reason;
+  if (rollCallLookup.status === 'rejected') throw rollCallLookup.reason;
+  workflow.sources.push(...subjectSources, ...rollCallSources);
+
+  const subjects = subjectLookup.value;
+  const rollCalls = rollCallLookup.value;
+  const voteIds = rollCalls.status === 'resolved' ? rollCalls.value : undefined;
+  return {
+    transcripts: voteIds?.size
+      ? transcripts.map((passage) => {
+          const rollCallVoteId = voteIds.get(passage.transcriptId);
+          return rollCallVoteId === undefined ? passage : { ...passage, rollCallVoteId };
+        })
+      : transcripts,
+    ...(subjects.status === 'resolved' &&
+      subjects.entries.length > 0 && {
+        subjectBusinesses: subjects.entries,
+      }),
+    subjectUnavailable: subjects.status === 'unavailable' ? subjects.reason : undefined,
+    rollCallUnavailable: rollCalls.status === 'unavailable' ? rollCalls.reason : undefined,
+  };
+}
 
 /**
  * Resolve distinct debate subjects to their published businesses, best-effort. The lookup shares the
@@ -280,38 +320,16 @@ export async function resolveSubjectBusinesses(
   workflow: WorkflowContext,
 ): Promise<SubjectBusinessLookup> {
   if (subjectIds.length === 0) return { status: 'resolved', entries: [] };
-  const deadlineAt = Math.min(
-    performance.now() + SUBJECT_LOOKUP_BOUND_MS,
-    workflow.deadlineAt - SUBJECT_LOOKUP_DEADLINE_MARGIN_MS,
-  );
-  const bound = new AbortController();
-  const timer = setTimeout(
-    () => bound.abort(new DOMException('Subject business lookup bound exceeded.', 'TimeoutError')),
-    Math.max(0, deadlineAt - performance.now()),
-  );
-  const lookup: WorkflowContext = {
-    ...workflow,
-    deadlineAt,
-    signal: AbortSignal.any([workflow.signal, bound.signal]),
-  };
-  try {
+  const result = await boundedTranscriptLookup('Subject business', workflow, async (lookup) => {
     const entries: SubjectBusinesses[] = [];
     for (let start = 0; start < subjectIds.length; ) {
       const batch = nextSubjectBatch(subjectIds.slice(start), language);
       entries.push(...(await readSubjectBusinesses(batch, language, lookup)));
       start += batch.length;
     }
-    return { status: 'resolved', entries };
-  } catch (error) {
-    // Caller cancellation and the workflow deadline outrank any degrade.
-    remainingWorkflowMs(workflow);
-    const reason = unavailableReason(error, bound.signal);
-    if (reason === undefined) throw error;
-    workflow.request.log.warning('Subject business lookup unavailable; omitting it.', { reason });
-    return { status: 'unavailable', reason };
-  } finally {
-    clearTimeout(timer);
-  }
+    return entries;
+  });
+  return result.status === 'resolved' ? { status: 'resolved', entries: result.value } : result;
 }
 
 /**
@@ -380,8 +398,8 @@ async function readSubjectBusinesses(
       seen.add(key);
       rows.push(row);
     }
-    if (!page.hasMore) break;
-    offset += page.items.length;
+    if (page.nextOffset === undefined) break;
+    offset = page.nextOffset;
   }
   return [...bySubject].map(([subjectId, rows]) => ({
     subjectId,
@@ -393,25 +411,4 @@ async function readSubjectBusinesses(
         ...(row.Title != null && { title: row.Title }),
       })),
   }));
-}
-
-/**
- * Degrade unless the failure is caller cancellation, the workflow deadline, or a programmer error;
- * the caller rules out the first two before asking. The lookup's whole upstream path (the client,
- * its retry, and the row checks above) reports every failure as an McpError, except the bound firing
- * mid-backoff, which surfaces as its raw abort reason and is checked first. Any other non-McpError is
- * a defect in this server and fails the call. The returned reason only words the notice. Every clock
- * inside the lookup derives from its bound, so a Timeout without an HTTP status is the bound expiring.
- */
-function unavailableReason(
-  error: unknown,
-  bound: AbortSignal,
-): SubjectLookupUnavailableReason | undefined {
-  if (bound.aborted) return 'bound_expired';
-  if (!(error instanceof McpError)) return undefined;
-  const status = error.data?.status;
-  if (status === 429) return 'rate_limited';
-  if (error.code === JsonRpcErrorCode.SerializationError) return 'unexpected_response';
-  if (error.code === JsonRpcErrorCode.Timeout && typeof status !== 'number') return 'bound_expired';
-  return 'upstream_unavailable';
 }

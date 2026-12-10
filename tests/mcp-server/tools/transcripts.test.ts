@@ -79,6 +79,121 @@ function lookupUrls(): URL[] {
 }
 
 describe('chparl_search_transcripts', () => {
+  it('retains the precision of plain source dates and omits unpublished times', async () => {
+    rows = [
+      {
+        ...transcriptRow,
+        Start: '/Date(937)/',
+        StartTimeWithTimezone: null,
+        EndTimeWithTimezone: null,
+      },
+    ];
+    const result = await runToolContract(searchTranscriptsTool, { transcriptId });
+    const passage = WireSchema.parse(result.structuredContent).transcripts[0];
+    expect(passage?.startTime).toBe('1970-01-01T00:00:00.937');
+    expect(passage).not.toHaveProperty('endTime');
+    expectVoteParity(result);
+  });
+
+  it.each([false, true])(
+    'reports stable passage seconds with the source offsets (cached=%s)',
+    async (cached) => {
+      rows = [
+        {
+          ...transcriptRow,
+          Start: '/Date(94)/',
+          End: '/Date(1662)/',
+          StartTimeWithTimezone: cached ? '/Date(0+0120)/' : '/Date(93+0120)/',
+          EndTimeWithTimezone: cached ? '/Date(1000-0330)/' : '/Date(1663-0330)/',
+        },
+      ];
+      const result = await runToolContract(searchTranscriptsTool, { transcriptId });
+      expect(WireSchema.parse(result.structuredContent).transcripts[0]).toMatchObject({
+        startTime: '1970-01-01T02:00:00.000+02:00',
+        endTime: '1969-12-31T18:30:01.000-05:30',
+      });
+      expectVoteParity(result);
+    },
+  );
+
+  it.each([
+    ['0061', 'de'],
+    ['0061', 'fr'],
+    ['0061', 'it'],
+    ['61', 'de'],
+    ['5202', 'fr'],
+    ['02147483647', 'it'],
+    ['2147483647', 'de'],
+  ] as const)('uses the exact Bulletin session %s in %s', async (sessionId, language) => {
+    rows =
+      sessionId === '61'
+        ? []
+        : [{ ...transcriptRow, IdSession: sessionId, Language: language.toUpperCase() }];
+    const result = await runToolContract(searchTranscriptsTool, { sessionId, language });
+    const output = WireSchema.parse(result.structuredContent);
+    expect(output.effectiveFilters.sessionId).toBe(sessionId);
+    expect(output.transcripts.map((passage) => passage.sessionId)).toEqual(
+      sessionId === '61' ? [] : [sessionId],
+    );
+    expect(new URL(http.calls[0]?.request.url ?? '').searchParams.get('$filter')).toContain(
+      `IdSession eq '${sessionId}'`,
+    );
+    expectVoteParity(result);
+  });
+
+  it.each([
+    ['nR', 'N'],
+    ['cN', 'N'],
+    ['sR', 'S'],
+    ['cE', 'S'],
+    ['cS', 'S'],
+    ['sTaEnDeRaT', 'S'],
+  ] as const)('normalizes published council alias %s', async (council, canonical) => {
+    const result = await runToolContract(searchTranscriptsTool, { sessionId: '5202', council });
+    expect(WireSchema.parse(result.structuredContent).effectiveFilters.council).toBe(canonical);
+    expect(new URL(http.calls[0]?.request.url ?? '').searchParams.get('$filter')).toContain(
+      `MeetingCouncilAbbreviation eq '${canonical}'`,
+    );
+    expectVoteParity(result);
+  });
+
+  it('searches text within one supplied subject and retains paging and empty matches', async () => {
+    rows = [transcriptRow, { ...transcriptRow, ID: '9007199254740994' }];
+    const args = { subjectId, query: 'Été', limit: 1 };
+    const first = await runToolContract(searchTranscriptsTool, args);
+    const second = await runToolContract(searchTranscriptsTool, { ...args, offset: 1 });
+    const past = await runToolContract(searchTranscriptsTool, { ...args, offset: 2 });
+    rows = [];
+    const empty = await runToolContract(searchTranscriptsTool, {
+      ...args,
+      subjectId: '999999999999999999',
+    });
+    expect(first.structuredContent).toMatchObject({
+      transcripts: [{ transcriptId }],
+      totalCount: 2,
+      nextOffset: 1,
+    });
+    expect(second.structuredContent).toMatchObject({
+      transcripts: [{ transcriptId: '9007199254740994' }],
+      totalCount: 2,
+      hasMore: false,
+    });
+    expect(past.structuredContent).toMatchObject({
+      transcripts: [],
+      totalCount: 2,
+      hasMore: false,
+    });
+    expect(empty.structuredContent).toMatchObject({
+      transcripts: [],
+      totalCount: 0,
+      hasMore: false,
+    });
+    const filter = new URL(http.calls[0]?.request.url ?? '').searchParams.get('$filter');
+    expect(filter).toContain(`IdSubject eq ${subjectId}L`);
+    expect(filter).toContain("substringof('Été',Text)");
+    for (const result of [first, second, past, empty]) expectVoteParity(result);
+  });
+
   it.each([
     { exact: true, disclosure: undefined, expected: true },
     { exact: true, disclosure: true, expected: true },
@@ -415,7 +530,8 @@ describe('chparl_search_transcripts', () => {
     [{ council: 'N' }, 'search_scope_required'],
     [{ type: 2 }, 'search_scope_required'],
     [{ council: 'S', type: 2 }, 'search_scope_required'],
-    [{ query: 'text', subjectId }, 'text_scope_required'],
+    [{ query: 'text' }, 'text_scope_required'],
+    [{ query: 'text', personNumber: '1001' }, 'text_scope_required'],
     [{ query: 'text', dateFrom: '2026-10-01' }, 'text_scope_required'],
     [{ query: 'text', dateFrom: '2026-10-01', dateTo: '2026-11-01' }, 'text_scope_required'],
     [{ businessId: '20991234', subjectId }, 'incompatible_fields'],
@@ -469,6 +585,12 @@ describe('chparl_search_transcripts', () => {
     { transcriptId: '9223372036854775808' },
     { subjectId: '0' },
     { transcriptId: Number.MAX_SAFE_INTEGER + 1 },
+    { sessionId: '00' },
+    { sessionId: '02147483648' },
+    { sessionId: '2147483648' },
+    { sessionId: '-061' },
+    { sessionId: '006x' },
+    { sessionId: '0061', council: 'XX' },
     { sessionId: '50', limit: 0 },
     { sessionId: '50', limit: 10_001 },
     { sessionId: '50', offset: -1 },
@@ -1070,7 +1192,9 @@ function passageRequests(): string[][] {
 
 describe('chparl_search_transcripts type', () => {
   it('declares an Int16-range integer whose input and output descriptions name the source codes', () => {
-    expect(z.toJSONSchema(searchTranscriptsTool.input).properties?.type).toMatchObject({
+    expect(
+      z.toJSONSchema(searchTranscriptsTool.input, { io: 'input' }).properties?.type,
+    ).toMatchObject({
       type: 'integer',
       minimum: 1,
       maximum: 32_767,
@@ -1121,6 +1245,7 @@ describe('chparl_search_transcripts type', () => {
       council: 'S',
       sessionId: '5211',
       voteId: '30403',
+      registrationNumber: 30403,
       businessId: '20250403',
       businessShortNumber: '25.403',
     });

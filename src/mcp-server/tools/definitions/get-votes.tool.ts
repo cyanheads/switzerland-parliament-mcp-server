@@ -163,7 +163,7 @@ export const getVotesTool = tool('chparl_get_votes', {
       'Votes or member history only: canonical eight-digit businessId from chparl_search_business, or a published short number such as 99.1234.',
     ),
     voteId: optionalString(Int32IdSchema).describe(
-      'Members or groups only: positive Int32 Vote.ID discovered through votes mode; omit for personNumber history. Cannot combine with businessId or sessionId.',
+      'Members or groups only: positive Int32 Vote.ID from votes mode or chparl_search_transcripts rollCallVoteId. A passage’s voteId is its Bulletin registration. Omit for personNumber history. Cannot combine with businessId or sessionId.',
     ),
     personNumber: optionalString(Int32IdSchema).describe(
       'Members only: exact PersonNumber from chparl_search_members, not a group or party identifier.',

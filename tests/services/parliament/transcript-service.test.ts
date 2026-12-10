@@ -363,6 +363,22 @@ function subjectReads(): URL[] {
 const COMPANY_LAW_SUBJECTS = "Language eq 'DE' and (BusinessNumber eq 20160077)";
 
 describe('broad business narrowing', () => {
+  it('finds text across an entire business inside the subject cap without session or dates', async () => {
+    subjectsFixture(20, true);
+    const result = await runToolContract(searchTranscriptsTool, {
+      businessId: '20991234',
+      query: 'Text',
+    });
+    expect(result.structuredContent).toMatchObject({
+      scopeFound: true,
+      effectiveFilters: { query: 'Text' },
+    });
+    const passageQuery = callUrls().find((url) => url.pathname === '/odata.svc/Transcript');
+    expect(passageQuery && requestedSubjects(passageQuery)).toHaveLength(20);
+    expect(passageQuery?.searchParams.get('$filter')).toContain("substringof('Text',Text)");
+    expectVoteParity(result);
+  });
+
   it.each([
     {
       input: { council: 'S', dateFrom: '2020-06-01', dateTo: '2020-06-19' },
@@ -480,7 +496,9 @@ describe('broad business narrowing', () => {
           message: expect.stringContaining('council, session, and date filters'),
           data: {
             reason: 'business_scope_too_broad',
-            recovery: { hint: expect.stringContaining('council, sessionId, or a narrower date') },
+            recovery: {
+              hint: expect.stringContaining('a sessionId without leading zeroes'),
+            },
           },
         },
       });
@@ -524,6 +542,59 @@ describe('broad business narrowing', () => {
       COMPANY_LAW_SUBJECTS,
     ]);
     expect(callUrls()).toHaveLength(2);
+  });
+
+  it('refuses an over-cap business text search scoped only by a padded Bulletin session', async () => {
+    companyLawBusiness();
+    const result = await runToolContract(searchTranscriptsTool, {
+      businessId: '20160077',
+      sessionId: '0061',
+      query: 'Text',
+    });
+    expect(result.structuredContent).toMatchObject({
+      error: {
+        data: {
+          reason: 'business_scope_too_broad',
+          recovery: { hint: expect.stringContaining('a sessionId without leading zeroes') },
+        },
+      },
+    });
+    expect(textContent(result)).toContain('business_scope_too_broad');
+    expect(textContent(result)).toContain('a sessionId without leading zeroes');
+    expect(textContent(result)).toContain('subjectId');
+    expect(subjectReads().map((url) => url.searchParams.get('$filter'))).toEqual([
+      COMPANY_LAW_SUBJECTS,
+    ]);
+    expect(callUrls()).toHaveLength(2);
+  });
+
+  it('uses council and date to narrow a broad business text search and keeps the Bulletin session literal', async () => {
+    companyLawBusiness();
+    const result = await runToolContract(searchTranscriptsTool, {
+      businessId: '20160077',
+      sessionId: '0061',
+      council: 'CS',
+      dateFrom: '2020-06-01',
+      dateTo: '2020-06-19',
+      query: 'Text',
+    });
+    expect(result.structuredContent).toMatchObject({
+      scopeFound: true,
+      returnedCount: 5,
+      totalCount: 5,
+      hasMore: false,
+      effectiveFilters: { sessionId: '0061', council: 'S', query: 'Text' },
+    });
+    expect(subjectReads().map((url) => url.searchParams.get('$filter'))).toEqual([
+      COMPANY_LAW_SUBJECTS,
+      "Language eq 'DE' and (BusinessNumber eq 20160077 and Subjects/Meetings/Council eq 2 and Subjects/Meetings/Date ge datetime'2020-06-01T00:00:00' and Subjects/Meetings/Date le datetime'2020-06-19T23:59:59.999')",
+    ]);
+    const filter = callUrls()
+      .find((url) => url.pathname === '/odata.svc/Transcript')
+      ?.searchParams.get('$filter');
+    expect(filter).toContain("IdSession eq '0061'");
+    expect(filter).toContain("substringof('Text',Text)");
+    expectVoteParity(result);
   });
 
   it.each([

@@ -8,6 +8,7 @@ import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { BusinessIdentifierSchema } from '@/services/parliament/business-model.js';
 import { MemberCouncilInputSchema } from '@/services/parliament/member-model.js';
 import {
+  BulletinSessionIdSchema,
   Int32IdSchema,
   Int64IdSchema,
   IsoDaySchema,
@@ -16,17 +17,15 @@ import {
   optionalString,
 } from '@/services/parliament/normalization.js';
 import { ProvenanceSchema, provenance } from '@/services/parliament/provenance.js';
+import type { TranscriptLookupUnavailableReason } from '@/services/parliament/transcript-lookup.js';
 import {
   SubjectBusinessesSchema,
-  type Transcript,
   TranscriptFiltersSchema,
   TranscriptSchema,
 } from '@/services/parliament/transcript-model.js';
 import {
+  enrichTranscripts,
   getTranscript,
-  resolveSubjectBusinesses,
-  type SubjectBusinessLookup,
-  type SubjectLookupUnavailableReason,
   searchTranscripts,
 } from '@/services/parliament/transcript-service.js';
 import { withWorkflow } from '@/services/parliament/workflow.js';
@@ -70,34 +69,25 @@ const OutputSchema = z.object({
 });
 type Output = z.infer<typeof OutputSchema>;
 
-/** Distinct debate subjects in first-appearance order. */
-function subjectsOf(transcripts: readonly Transcript[]): string[] {
-  return [
-    ...new Set(
-      transcripts.flatMap((passage) =>
-        passage.subjectId === undefined ? [] : [passage.subjectId],
-      ),
-    ),
-  ];
-}
-
-/** The lookup covers every delivered subject; absent when unavailable or without a subject. */
-function subjectBusinessesOf(lookup: SubjectBusinessLookup): Output['subjectBusinesses'] {
-  return lookup.status === 'resolved' && lookup.entries.length > 0 ? lookup.entries : undefined;
-}
-
 const UNAVAILABLE_LOOKUP = {
   rate_limited: 'was rate-limited by Parliament',
+  rate_limit_cooldown: 'was deferred during Parliament’s rate-limit cooldown',
   upstream_unavailable: 'failed because Parliament was unavailable or refused the request',
   unexpected_response: 'received an unexpected response from Parliament',
   bound_expired: 'did not finish within its 10-second bound',
-} satisfies Record<SubjectLookupUnavailableReason, string>;
+} satisfies Record<TranscriptLookupUnavailableReason, string>;
 
-/** Disclose an omitted subjectBusinesses field; absence alone never reads as "no businesses". */
-function lookupNotice(lookup: SubjectBusinessLookup): string | undefined {
-  return lookup.status === 'unavailable'
-    ? `The debate subject lookup ${UNAVAILABLE_LOOKUP[lookup.reason]}, so subjectBusinesses is omitted; the passages are complete. Retry chparl_search_transcripts with the same arguments after a short wait to resolve their businesses.`
-    : undefined;
+/** Distinguish omitted enrichment caused by an unavailable lookup from a completed lookup. */
+function lookupNotice(
+  subjectUnavailable: TranscriptLookupUnavailableReason | undefined,
+  rollCallUnavailable: TranscriptLookupUnavailableReason | undefined,
+): string | undefined {
+  return joinNotices(
+    subjectUnavailable !== undefined &&
+      `The debate subject lookup ${UNAVAILABLE_LOOKUP[subjectUnavailable]}, so subjectBusinesses is omitted; the passages are complete. Retry chparl_search_transcripts with the same arguments after a short wait to resolve their businesses.`,
+    rollCallUnavailable !== undefined &&
+      `The Nationalrat roll-call lookup ${UNAVAILABLE_LOOKUP[rollCallUnavailable]}, so rollCallVoteId is omitted. Retry chparl_search_transcripts with the same arguments after a short wait to resolve the Vote IDs.`,
+  );
 }
 
 const EnrichmentSchema = z.object({
@@ -143,7 +133,7 @@ const EnrichmentSchema = z.object({
 /** Read original debate text in both councils through exact passage or bounded search scopes. */
 export const searchTranscriptsTool = tool('chparl_search_transcripts', {
   description:
-    'Find Amtliches Bulletin passages by business, debate subject, speaker, session, council, passage type, or inclusive meeting dates. Supply at least a business, subject, speaker, session, or date bound. A text substring query additionally requires sessionId or a closed date range of at most 31 calendar days. Searches return metadata by default; includeText returns whole original passages, and an exact transcriptId defaults to full text. Metadata language never translates the speaker text; missing LanguageOfText remains unknown. Business searches cover every associated subject up to 20; a business with more is searched when council, sessionId, or date bounds leave at most 20 of its subjects, and otherwise requires selecting subjectId through chparl_get_business section subjects. subjectBusinesses lists the businesses published for each delivered subjectId; pass a subjectBusinesses[].businesses[].businessId to chparl_get_business or chparl_get_votes. Searches run in debate order, oldest first: meeting day, sitting, debate subject, then speaking order (sortOrder) within the subject. Follow nextOffset with unchanged filters.',
+    'Find Amtliches Bulletin passages by business, debate subject, speaker, session, council, passage type, or inclusive meeting dates. Supply at least a business, subject, speaker, session, or date bound. Scope text substring queries with businessId, subjectId, sessionId, or a closed date range of at most 31 calendar days. Searches return metadata by default, with match previews for visible text-query matches. includeText returns whole original passages, and an exact transcriptId defaults to full text. Metadata language never translates the speaker text; missing LanguageOfText remains unknown. Business searches cover every associated subject up to 20; a business with more is searched when council, a sessionId without leading zeroes, or date bounds leave at most 20 of its subjects, and otherwise requires selecting subjectId through chparl_get_business section subjects. subjectBusinesses lists the businesses published for each delivered subjectId; pass a subjectBusinesses[].businesses[].businessId to chparl_get_business or chparl_get_votes. Pass a Nationalrat announcement’s rollCallVoteId as voteId to chparl_get_votes. The passage’s original voteId is a Bulletin registration. Searches run in debate order, oldest first: meeting day, sitting, debate subject, then speaking order (sortOrder) within the subject. Follow nextOffset with unchanged filters.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
     language: LanguageSchema.describe(
@@ -161,11 +151,11 @@ export const searchTranscriptsTool = tool('chparl_search_transcripts', {
     personNumber: optionalString(Int32IdSchema).describe(
       'Exact speaker PersonNumber from chparl_search_members.',
     ),
-    sessionId: optionalString(Int32IdSchema).describe(
-      'Exact positive decimal session identifier from chparl_list_reference topic sessions.',
+    sessionId: optionalString(BulletinSessionIdSchema).describe(
+      'Exact decimal session code from a Bulletin passage or chparl_list_reference topic sessions. Preserve leading zeroes.',
     ),
     council: MemberCouncilInputSchema.describe(
-      'N or S; exact German, French, and Italian council names are also accepted.',
+      'N (NR, CN) or S (SR, CE, CS). German, French, and Italian council names and Staenderat also work. Case-insensitive.',
     ),
     type: z
       .number()
@@ -181,7 +171,7 @@ export const searchTranscriptsTool = tool('chparl_search_transcripts', {
     ),
     dateTo: optionalString(IsoDaySchema).describe('Inclusive meeting-day upper bound, YYYY-MM-DD.'),
     query: optionalString(z.string()).describe(
-      'One original-text substring; requires sessionId or both dates spanning at most 31 inclusive calendar days.',
+      'One original-text substring. Scope by businessId, subjectId, sessionId, or both dates spanning at most 31 inclusive calendar days. Metadata results show a preview when the substring matches visible text.',
     ),
     includeText: z
       .boolean()
@@ -222,17 +212,17 @@ export const searchTranscriptsTool = tool('chparl_search_transcripts', {
     {
       reason: 'text_scope_required',
       code: JsonRpcErrorCode.ValidationError,
-      when: 'A text query lacks a session or a valid closed date range of at most 31 days.',
+      when: 'A text query lacks a business, subject, session, or closed date range of at most 31 days.',
       recovery:
-        'Use chparl_list_reference with topic sessions, then narrow chparl_search_transcripts by sessionId or a closed date range.',
+        'Supply businessId, subjectId, sessionId, or both dates spanning at most 31 days. Use chparl_list_reference topic sessions to find a sessionId.',
     },
     {
       reason: 'business_scope_too_broad',
       code: JsonRpcErrorCode.ValidationError,
       thrownBy: 'service',
-      when: 'A business has more than 20 associated debate subjects, and council, sessionId, dateFrom, and dateTo, when supplied, leave more than 20 of them.',
+      when: 'A business has more than 20 associated debate subjects after any council, canonical meeting sessionId, or date narrowing.',
       recovery:
-        'Narrow chparl_search_transcripts by council, sessionId, or a narrower date range; otherwise page chparl_get_business with section subjects, then call chparl_search_transcripts with one subjectId.',
+        'Narrow chparl_search_transcripts by council, a sessionId without leading zeroes, or a narrower date range. Otherwise page chparl_get_business with section subjects, then call chparl_search_transcripts with one subjectId.',
     },
     {
       reason: 'incompatible_fields',
@@ -291,7 +281,12 @@ export const searchTranscriptsTool = tool('chparl_search_transcripts', {
           hint: 'Use an ascending calendar-day range, then retry chparl_search_transcripts.',
         },
       });
-    if (input.query !== undefined && input.sessionId === undefined) {
+    if (
+      input.query !== undefined &&
+      input.businessId === undefined &&
+      input.subjectId === undefined &&
+      input.sessionId === undefined
+    ) {
       const days =
         input.dateFrom !== undefined && input.dateTo !== undefined
           ? inclusiveDaySpan(input.dateFrom, input.dateTo)
@@ -332,13 +327,8 @@ export const searchTranscriptsTool = tool('chparl_search_transcripts', {
           includeText,
           workflow,
         );
-        const transcripts = passage ? [passage] : [];
-        const lookup = await resolveSubjectBusinesses(
-          subjectsOf(transcripts),
-          input.language,
-          workflow,
-        );
-        const subjectBusinesses = subjectBusinessesOf(lookup);
+        const { transcripts, subjectBusinesses, subjectUnavailable, rollCallUnavailable } =
+          await enrichTranscripts(passage ? [passage] : [], input.language, workflow);
         const output: Output = {
           found: passage !== undefined,
           transcripts,
@@ -349,7 +339,7 @@ export const searchTranscriptsTool = tool('chparl_search_transcripts', {
           }),
           provenance: provenance(workflow.sources),
         };
-        const unavailable = lookupNotice(lookup);
+        const unavailable = lookupNotice(subjectUnavailable, rollCallUnavailable);
         const oversized =
           completeResultBytes(output, {
             effectiveFilters: filters,
@@ -357,20 +347,16 @@ export const searchTranscriptsTool = tool('chparl_search_transcripts', {
           }) >= WHOLE_RESULT_NOTICE_BYTES;
         const notice = joinNotices(
           oversized &&
-            `This indivisible passage, its subject businesses, or its provenance exceeds 24000 bytes and is returned whole. Retrieve it with chparl_search_transcripts arguments ${JSON.stringify({ transcriptId: input.transcriptId, language: input.language, includeText })}.`,
+            `This indivisible passage, its enrichment, or its provenance exceeds 24000 bytes and is returned whole. Retrieve it with chparl_search_transcripts arguments ${JSON.stringify({ transcriptId: input.transcriptId, language: input.language, includeText })}.`,
           unavailable,
         );
         ctx.enrich({ effectiveFilters: filters, ...(notice !== undefined && { notice }) });
         return output;
       }
 
-      const { items: transcripts, ...result } = await searchTranscripts(filters, paging, workflow);
-      const lookup = await resolveSubjectBusinesses(
-        subjectsOf(transcripts),
-        filters.language,
-        workflow,
-      );
-      const subjectBusinesses = subjectBusinessesOf(lookup);
+      const { items, ...result } = await searchTranscripts(filters, paging, workflow);
+      const { transcripts, subjectBusinesses, subjectUnavailable, rollCallUnavailable } =
+        await enrichTranscripts(items, filters.language, workflow);
       const hasMore = transcripts.length > 0 && result.hasMore;
       const notice = joinNotices(
         clampNotice(requestedLimit, paging.limit),
@@ -381,7 +367,7 @@ export const searchTranscriptsTool = tool('chparl_search_transcripts', {
             : isPastEnd(result.totalCount, paging.offset)
               ? 'The requested offset is past the last matching passage. Retry chparl_search_transcripts with the same filters and offset:0.'
               : 'No Bulletin passages matched these filters. Use chparl_get_business with section subjects, or chparl_list_reference with topic sessions, then retry chparl_search_transcripts.'),
-        lookupNotice(lookup),
+        lookupNotice(subjectUnavailable, rollCallUnavailable),
       );
       ctx.enrich({
         effectiveFilters: filters,

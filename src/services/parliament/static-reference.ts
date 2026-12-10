@@ -58,7 +58,7 @@ const identifiers: readonly ReferenceItem[] = [
     id: 'transcript',
     label: 'Transcript identifiers',
     description:
-      'Server explanation: transcript IDs are positive signed Int64 decimal strings. Transcript.IdSession is a string field and must be quoted in OData filters.',
+      'Server explanation: transcript IDs are positive signed Int64 decimal strings. Preserve the exact spelling of a Bulletin session code, including leading zeroes. A leading-zero code filters passages but cannot narrow a broad business by numeric meeting session ID.',
   },
   {
     id: 'vote',
