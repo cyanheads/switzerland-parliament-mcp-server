@@ -101,6 +101,7 @@ export const ReferenceFiltersSchema = z
       'Inclusive session StartDate lower bound, if supplied.',
     ),
     dateTo: IsoDaySchema.optional().describe('Inclusive session EndDate upper bound, if supplied.'),
+    onDate: IsoDaySchema.optional().describe('Calendar day on which the session was under way.'),
     limit: z
       .number()
       .int()

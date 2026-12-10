@@ -65,7 +65,12 @@ const EnrichmentSchema = z.object({
  * the sessions lying wholly inside it, so its zero-hit notice states that rule.
  */
 function emptyPageNotice(filters: ReferenceFilters, pastEnd: boolean): string {
-  const { dateFrom, dateTo, query } = filters;
+  const { dateFrom, dateTo, onDate, query } = filters;
+  if (onDate !== undefined) {
+    return pastEnd
+      ? `The requested offset is past the last matching session. Retry with onDate ${onDate} and offset zero.`
+      : `No session was under way on ${onDate}. Try another onDate or omit it to list sessions.`;
+  }
   if (!pastEnd && dateFrom !== undefined && dateTo !== undefined)
     return `No session starts on or after ${dateFrom} and ends on or before ${dateTo}; a session that starts earlier or ends later is excluded, even when it overlaps the window. Move dateFrom earlier or dateTo later.`;
   if (!pastEnd && dateFrom !== undefined)
@@ -89,7 +94,7 @@ function emptyPageNotice(filters: ReferenceFilters, pastEnd: boolean): string {
 /** Resolve reference keys and documented coverage without accepting caller-authored OData. */
 export const listReferenceTool = tool('chparl_list_reference', {
   description:
-    'List Swiss Parliament reference entries and source coverage. Choose identifiers, coverage, or languages for server explanations; statuses for the official legacy/current status snapshot; or business_types, tags, councils, cantons, parties, groups, committees, or sessions for live dictionaries. tags lists the business topic tags; pass a tag id as chparl_search_business tagId. Date filters apply only to sessions and keep a session only when it lies wholly inside the window (StartDate on or after dateFrom, EndDate on or before dateTo): a session that overlaps the window but starts earlier or ends later is excluded. query applies only to committees, parties, and groups: the source matches it as a case- and accent-insensitive substring of each entry label or abbreviation in the selected metadata language, and abbreviations differ by language (WAK-N is CER-N in fr). Follow nextOffset with the same topic, language, query, and dates; labels remain in the requested metadata language and missing labels stay unknown.',
+    'List Swiss Parliament reference entries and source coverage. Choose identifiers, coverage, or languages for server explanations; statuses for the official legacy/current status snapshot; or business_types, tags, councils, cantons, parties, groups, committees, or sessions for live dictionaries. tags lists the business topic tags; pass a tag id as chparl_search_business tagId. For sessions, onDate finds sessions under way on that day. Alternatively, dateFrom and dateTo keep only sessions wholly inside the window (StartDate on or after dateFrom, EndDate on or before dateTo): a session that overlaps the window but starts earlier or ends later is excluded. query applies only to committees, parties, and groups: the source matches it as a case- and accent-insensitive substring of each entry label or abbreviation in the selected metadata language, and abbreviations differ by language (WAK-N is CER-N in fr). Follow nextOffset with the same topic, language, query, and dates; labels remain in the requested metadata language and missing labels stay unknown.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
     topic: ReferenceTopicSchema.describe('Reference dictionary or explanatory topic to list.'),
@@ -102,6 +107,9 @@ export const listReferenceTool = tool('chparl_list_reference', {
     ),
     dateTo: optionalString(IsoDaySchema).describe(
       'Sessions only: inclusive EndDate upper bound, YYYY-MM-DD.',
+    ),
+    onDate: optionalString(IsoDaySchema).describe(
+      'Sessions only: find sessions under way on this calendar day, YYYY-MM-DD, including their first and last days. Cannot be combined with dateFrom or dateTo.',
     ),
     limit: z
       .number()
@@ -131,7 +139,7 @@ export const listReferenceTool = tool('chparl_list_reference', {
     {
       reason: 'incompatible_fields',
       code: JsonRpcErrorCode.ValidationError,
-      when: 'Session dates were supplied for another topic, query was supplied for a topic other than committees, parties, or groups, or dateFrom is after dateTo.',
+      when: 'Session dates were supplied for another topic, onDate was combined with dateFrom or dateTo, query was supplied for a topic other than committees, parties, or groups, or dateFrom is after dateTo.',
       recovery:
         'Supply dateFrom and dateTo only with topic sessions, and query only with topic committees, parties, or groups, then retry chparl_list_reference.',
     },
@@ -160,6 +168,21 @@ export const listReferenceTool = tool('chparl_list_reference', {
     ) {
       throw ctx.fail('incompatible_fields');
     }
+    if (input.onDate !== undefined && input.topic !== 'sessions') {
+      throw ctx.fail('incompatible_fields', 'onDate applies only to sessions.', {
+        recovery: { hint: 'Supply onDate with topic sessions, or omit onDate.' },
+      });
+    }
+    if (
+      input.onDate !== undefined &&
+      (input.dateFrom !== undefined || input.dateTo !== undefined)
+    ) {
+      throw ctx.fail('incompatible_fields', 'onDate cannot be combined with dateFrom or dateTo.', {
+        recovery: {
+          hint: 'Supply onDate alone to find sessions under way on that day, or omit onDate to use containment bounds.',
+        },
+      });
+    }
     if (input.query !== undefined && !ReferenceQueryTopicSchema.safeParse(input.topic).success) {
       throw ctx.fail(
         'incompatible_fields',
@@ -184,6 +207,7 @@ export const listReferenceTool = tool('chparl_list_reference', {
       ...(input.query !== undefined && { query: input.query }),
       ...(input.dateFrom !== undefined && { dateFrom: input.dateFrom }),
       ...(input.dateTo !== undefined && { dateTo: input.dateTo }),
+      ...(input.onDate !== undefined && { onDate: input.onDate }),
       limit: Math.min(input.limit, 100),
       offset: input.offset,
     });

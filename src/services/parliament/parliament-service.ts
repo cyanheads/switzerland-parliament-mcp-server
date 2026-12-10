@@ -245,6 +245,12 @@ export class ParliamentService {
     const predicates: string[] = [];
     if (filters.dateFrom) predicates.push(`StartDate ge ${odataDay(filters.dateFrom)}`);
     if (filters.dateTo) predicates.push(`EndDate le ${odataDay(filters.dateTo, 'end')}`);
+    if (filters.onDate) {
+      predicates.push(
+        `StartDate le ${odataDay(filters.onDate, 'end')}`,
+        `EndDate ge ${odataDay(filters.onDate)}`,
+      );
+    }
     if (filters.query !== undefined) {
       // Match only what each entry renders; the source's substringof ignores case and accents.
       const text = odataString(filters.query);

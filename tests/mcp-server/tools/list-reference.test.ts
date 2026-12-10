@@ -37,6 +37,40 @@ function serve(body: unknown, status = 200, headers?: Record<string, string>) {
 }
 
 describe('chparl_list_reference', () => {
+  it('looks up sessions under way on a day and preserves that filter while paging', async () => {
+    const onDate = '2025-12-10';
+    const input = { topic: 'sessions', onDate, limit: 1 } as const;
+    const filter =
+      "Language eq 'DE' and (StartDate le datetime'2025-12-10T23:59:59.999' and EndDate ge datetime'2025-12-10T00:00:00')";
+    serve({ d: { results: [{ ID: 5211, Language: 'DE' }], __count: '2' } });
+    const first = await runToolContract(listReferenceTool, input);
+    expect(first.structuredContent).toMatchObject({
+      items: [{ id: '5211' }],
+      effectiveFilters: { onDate },
+      totalCount: 2,
+      nextOffset: 1,
+    });
+    expect(textContent(first)).toContain(onDate);
+    expect(new URL(http.calls[0]!.request.url).searchParams.get('$filter')).toBe(filter);
+    serve({ d: { results: [], __count: '2' } });
+    const last = await runToolContract(listReferenceTool, { ...input, offset: 2 });
+    expect(last.structuredContent).toMatchObject({ items: [], totalCount: 2, hasMore: false });
+    expect(textContent(last)).toContain('offset zero');
+    expect(new URL(http.calls[0]!.request.url).searchParams.get('$filter')).toBe(filter);
+  });
+
+  it('names the day when no session was under way', async () => {
+    serve({ d: { results: [], __count: '0' } });
+    const result = await runToolContract(listReferenceTool, {
+      topic: 'sessions',
+      onDate: '2025-12-20',
+    });
+    expect(result.structuredContent).toMatchObject({
+      items: [],
+      notice: expect.stringContaining('onDate'),
+    });
+    expect(textContent(result)).toContain('No session was under way on 2025-12-20.');
+  });
   it.each(['identifiers', 'coverage', 'languages', 'statuses'] as const)(
     'publishes complete static %s with defaults, attribution and snapshot dates',
     async (topic) => {
@@ -564,6 +598,9 @@ describe('chparl_list_reference', () => {
 
   it.each([
     { topic: 'councils', dateFrom: '2026-01-01' },
+    { topic: 'councils', onDate: '2026-01-01' },
+    { topic: 'sessions', onDate: '2026-01-01', dateFrom: '2026-01-01' },
+    { topic: 'sessions', onDate: '2026-01-01', dateTo: '2026-01-01' },
     { topic: 'sessions', dateFrom: '2026-02-01', dateTo: '2026-01-01' },
   ] as const)(
     'publishes incompatible-fields reason and actionable recovery for %o',
@@ -588,6 +625,7 @@ describe('chparl_list_reference', () => {
     { topic: 'councils', offset: -1 },
     { topic: 'councils', offset: Number.MAX_SAFE_INTEGER + 1 },
     { topic: 'sessions', dateFrom: '2026-02-30' },
+    { topic: 'sessions', onDate: '2026-02-30' },
     { topic: 'councils', language: 'en' },
   ] as const)('rejects invalid input before I/O (%o)', async (input) => {
     const result = await runToolContract(listReferenceTool, input);
