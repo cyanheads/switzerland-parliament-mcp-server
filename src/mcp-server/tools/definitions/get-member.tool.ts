@@ -64,7 +64,7 @@ const MemberOutputSchema = z.object({
     .array(MemberInterestSchema)
     .optional()
     .describe(
-      'Delivered declared interests; missing paid flags stay unknown, and emptiness does not prove no conflicts of interest.',
+      'Declarations published now. Former members’ entries can disappear. Missing paid flags stay unknown and an empty register cannot rule out conflicts of interest.',
     ),
   provenance: ProvenanceSchema,
 });
@@ -117,7 +117,7 @@ const EMPTY_SECTION_NOTICE =
 /** Follow a PersonNumber through independent identity, term, committee, and interest workflows. */
 export const getMemberTool = tool('chparl_get_member', {
   description:
-    'Read a Swiss Parliament member by PersonNumber. overview returns identity and every base MemberCouncil affiliation without pagination. Select council_terms for historical council terms, committees for current MemberCommittee memberships, committee_history for every published committee membership, past and current, with its first and last day, or interests for declared interests; those sections accept limit and offset. Missing paid status means unknown, and empty interests do not establish absence of conflicts of interest. Metadata labels remain in the selected language.',
+    'Read a Swiss Parliament member by PersonNumber. overview returns identity and every base MemberCouncil affiliation without pagination. Select council_terms for historical council terms, committees for current MemberCommittee memberships, committee_history for every published committee membership, past and current, with its first and last day, or interests for declarations in the current register. These sections accept limit and offset. A past committee roster does not date the declarations returned for its members. Missing paid status means unknown, and empty interests do not establish absence of conflicts of interest. Metadata labels remain in the selected language.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
     personNumber: z
@@ -129,7 +129,7 @@ export const getMemberTool = tool('chparl_get_member', {
       'Metadata language: de (default), fr, or it; uppercase is accepted.',
     ),
     section: MemberSectionSchema.default('overview').describe(
-      'overview (default), council_terms, committees, committee_history, or interests.',
+      'overview (default), council_terms, committees, committee_history, or interests (declarations published now).',
     ),
     limit: z
       .number()
@@ -226,12 +226,16 @@ export const getMemberTool = tool('chparl_get_member', {
         return output;
       }
       const finish = <T>(page: ODataPage<T>, build: (items: T[]) => MemberOutput): MemberOutput => {
+        const emptyNotice =
+          filters.section === 'interests'
+            ? 'No declarations are published for this person in the current register. Entries for former members may disappear. An empty result does not mean the person never declared an interest.'
+            : EMPTY_SECTION_NOTICE;
         const notice = joinNotices(
           clampNotice(requestedLimit, paging.limit),
           page.items.length === 0 &&
             (isPastEnd(page.totalCount, paging.offset)
               ? `The requested offset is past this profile section. Call chparl_get_member with personNumber=${filters.personNumber}, section=${filters.section}, language=${filters.language}, and offset=0.`
-              : EMPTY_SECTION_NOTICE),
+              : emptyNotice),
         );
         ctx.enrich({
           effectiveFilters: filters,

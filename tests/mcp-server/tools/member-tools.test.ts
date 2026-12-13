@@ -1166,6 +1166,7 @@ describe('chparl_get_member', () => {
       ])
         expect(result.structuredContent).not.toHaveProperty(field);
       expect(http.calls).toHaveLength(1);
+      expect(result.structuredContent).not.toHaveProperty('notice');
       expectMemberParity(result);
     },
   );
@@ -1196,6 +1197,7 @@ describe('chparl_get_member', () => {
       expect(relationship.searchParams.get('$filter')).toBe(
         "Language eq 'DE' and (PersonNumber eq 91)",
       );
+      expect(result.structuredContent).not.toHaveProperty('notice');
       expectMemberParity(result);
     },
   );
@@ -1223,9 +1225,14 @@ describe('chparl_get_member', () => {
       expect(textContent(result)).toContain(
         `personNumber=91, section=${section}, language=de, and offset=0`,
       );
+      expect(textContent(result)).not.toContain('current register');
       expectMemberParity(result);
       serveRows([]);
-      const empty = await runToolContract(getMemberTool, { personNumber: '91', section });
+      const empty = await runToolContract(getMemberTool, {
+        personNumber: '91',
+        section,
+        limit: 101,
+      });
       expect(empty.structuredContent).toMatchObject({
         found: true,
         [field]: [],
@@ -1233,7 +1240,17 @@ describe('chparl_get_member', () => {
         returnedCount: 0,
         hasMore: false,
       });
-      expect(textContent(empty)).toContain('No records are published for this profile section');
+      expect(textContent(empty)).toContain('clamped to 100');
+      if (section === 'interests') {
+        expect(empty.structuredContent).toMatchObject({
+          notice: expect.stringContaining('former members'),
+        });
+        expect(textContent(empty)).toContain('current register');
+        expect(textContent(empty)).toContain('never declared an interest');
+        expect(requestedPaths()).toEqual(['/odata.svc/Person', '/odata.svc/PersonInterest']);
+      } else {
+        expect(textContent(empty)).toContain('No records are published for this profile section');
+      }
       expectMemberParity(empty);
     },
   );

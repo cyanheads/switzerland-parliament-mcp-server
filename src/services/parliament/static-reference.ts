@@ -82,6 +82,12 @@ const coverage: readonly ReferenceItem[] = [
       'Server explanation: Bulletin coverage begins with the 1999 winter session and includes both councils. Source debate text stays in its published language.',
   },
   {
+    id: 'interests',
+    label: 'Current register of interests',
+    description:
+      'Server explanation: joining an asOf committee roster to interests by personNumber retrieves declarations published now. Entries for former members may disappear. The register gives a start date in dateFrom when available and no end date. It cannot establish which interests were declared on the roster date.',
+  },
+  {
     id: 'limits',
     label: 'Source paging and availability',
     description:

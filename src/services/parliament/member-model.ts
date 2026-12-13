@@ -192,7 +192,7 @@ export const MemberInterestSchema = z
     sortOrder: z.number().int().optional().describe('Published source sort order.'),
     modifiedAt: text('Published modification timestamp without an inferred timezone.'),
     dateFrom: text(
-      'Published start date (DateFrom) of this declaration, without an inferred timezone.',
+      'Start date (DateFrom) when published, without an inferred timezone. The register supplies no end date.',
     ),
     sourceUrl: z.string().describe('HTTPS OData URL for this interest record.'),
   })
@@ -219,7 +219,7 @@ export const MemberSearchRowSchema = MemberSummarySchema.extend({
     'asOf rosters only: the last day of this committee membership, when published; it can lie in the future.',
   ),
   interest: MemberInterestSchema.optional().describe(
-    'interest searches only: the declaration this row reports, as chparl_get_member section interests returns it, with its own id and sourceUrl.',
+    'interest searches only: the declaration published now, as chparl_get_member section interests returns it, with its own id and sourceUrl.',
   ),
 }).describe(
   'One published MemberCouncil affiliation record; on committee searches, one committee membership; on interest searches, one declaration with its declarant’s record. On asOf rosters, sourceUrl cites the MemberCommitteeHistory record, names, council, canton, party, and group are those recorded for that membership, officialName and memberCouncilId come from the current MemberCouncil record, and active, joinedDate, and leftDate are omitted.',

@@ -201,6 +201,8 @@ export function expectMemberParity(result: {
   content: readonly { type: string; text?: string }[];
 }) {
   const decoded = decodeParliamentMarkdown(textContent(result));
+  const paragraphs = new Set(decoded.strings);
+  const lines = new Set(decoded.strings.flatMap((paragraph) => paragraph.split('\n')));
   function visit(value: unknown, path: string): void {
     if (Array.isArray(value)) {
       if (value.length === 0) expect(decoded.strings).toContain(`${path}: []`);
@@ -218,13 +220,9 @@ export function expectMemberParity(result: {
       expect(decoded.links, path).toContain(value);
     const rendered = `${path}: ${String(value)}`;
     expect(
-      decoded.strings.some(
-        (paragraph) =>
-          paragraph === value ||
-          paragraph
-            .split('\n')
-            .some((line) => line === rendered || (value === '' && line === `${path}:`)),
-      ),
+      (typeof value === 'string' && paragraphs.has(value)) ||
+        lines.has(rendered) ||
+        (value === '' && lines.has(`${path}:`)),
       `${path} must survive CommonMark decoding`,
     ).toBe(true);
   }

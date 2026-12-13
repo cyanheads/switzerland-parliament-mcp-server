@@ -71,6 +71,19 @@ describe('chparl_list_reference', () => {
     });
     expect(textContent(result)).toContain('No session was under way on 2025-12-20.');
   });
+
+  it('explains the limits of joining current declarations to a historical roster', async () => {
+    const result = await runToolContract(listReferenceTool, { topic: 'coverage' });
+    const { items } = listReferenceTool.output.parse(result.structuredContent);
+    const entry = items.find((item) => item.id === 'interests');
+    expect(entry?.description).toContain('published now');
+    expect(entry?.description).toContain('asOf');
+    expect(entry?.description).toContain('dateFrom');
+    expect(entry?.description).toContain('no end date');
+    expect(textContent(result)).toContain(entry?.description);
+    expect(http.calls).toHaveLength(0);
+  });
+
   it.each(['identifiers', 'coverage', 'languages', 'statuses'] as const)(
     'publishes complete static %s with defaults, attribution and snapshot dates',
     async (topic) => {
