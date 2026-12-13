@@ -1,6 +1,6 @@
 # switzerland-parliament-mcp-server - Directory Structure
 
-Generated on: 2026-12-10 08:33:13
+Generated on: 2026-12-13 20:52:15
 
 ```text
 switzerland-parliament-mcp-server/
@@ -186,6 +186,7 @@ switzerland-parliament-mcp-server/
 │   ├── fuzz/
 │   ├── helpers/
 │   │   ├── business.ts
+│   │   ├── linear-scan.ts
 │   │   ├── member-fixtures.ts
 │   │   ├── parliament.ts
 │   │   ├── transcript-fixtures.ts
@@ -242,6 +243,7 @@ switzerland-parliament-mcp-server/
 ├── server.json
 ├── tsconfig.build.json
 ├── tsconfig.json
+├── tsconfig.scripts.json
 └── vitest.config.ts
 ```
 

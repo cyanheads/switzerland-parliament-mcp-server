@@ -4,7 +4,7 @@ description: Use the chparl_* tools to research the Swiss Federal Assembly. Trac
 license: Apache-2.0
 metadata:
   author: "cyanheads"
-  version: "1.2"
+  version: "1.3"
 ---
 
 ## Scope
@@ -53,9 +53,14 @@ No tool returns popular-vote (referendum) results, enacted law text, cantonal pa
 - Don't present today's committee as the committee that handled a past business. The default roster and a member's committees section list current memberships only; a former member's committees section is empty. For a past day, pass `asOf` with `committeeId` to `chparl_search_members`, or read a member's `chparl_get_member` section committee_history, which lists every published committee membership, past and current, oldest first, with its first and last day.
 - Read an `asOf` roster as that day's memberships. A person whose function changed on the day appears twice, because a membership's last day is included. Names, party, and group are as recorded then, and a `committeeLeftDate` can lie in the future. History starts per committee, 1995-12-04 for standing committees; before a committee's history starts, `asOf` returns no rows with a notice, and a day after today in Switzerland fails as `as_of_in_future`.
 - Search declared interests with `chparl_search_members` `interest`, which returns one row per declaration with the declarant's record. The match ignores case and accents but never translates, so the same organisation needs its name as declared in each language (Groupe de réflexion Groupe Mutuel, Gruppo di riflessione Groupe Mutuel). `membership: all` adds former members. An empty result does not establish that no member has a tie.
+- Date a roster and a declaration separately. Joining `asOf` members to `chparl_get_member` section `interests` gives what the register publishes now. Entries can disappear after a member leaves. Even when `dateFrom` is present, there is no end date to establish a tie on the day of a vote.
+- Before quoting a passage, check its meeting’s `publicationStatus`. Identify a `draft` as provisional and re-read the same `transcriptId` before publication. An absent status leaves finality unknown. `modifiedAt` dates the passage itself and carries no timezone.
 - Read debate passages in published order. `chparl_search_transcripts` runs in debate order, oldest first: meeting day, sitting, subject, then `sortOrder`, the speaking order within the subject from 1.
+- To find dissent within a group, establish its majority from `groups` first. On 21.047’s final vote (`voteId: "31404"`), group `V` recorded 36 yes and 18 no. Use `members` with that `voteId`, `groupCode: "V"` and `decisionCode: 2` for the names. Read every page. A filtered miss alone says nothing about roll-call coverage.
 - Check group labels before reporting how a group voted on an older roll call. Rows can carry a group name adopted later, and one group can be split across codes: a June 2017 roll call shows `C` CVP-Fraktion (22 rows) beside `M-E` "Die Mitte-Fraktion. Die Mitte. EVP." (8 rows), a group that did not exist under that name until 2021. Name the group as it was then, and say when its rows are split.
 - Compare statuses by name across the 1 July 2023 change. Codes below 200 are the earlier vocabulary and 2xx the current one, and one business's status history can mix both (13.468: 24, 1, 2, 4, then 229). Compare `statusName`; topic statuses tags each code's `era`.
+- Follow `bill_links` for committee papers and referendum pages. Join by `billNumber`, retaining bill 0 and repeated URLs. Read both `linkText` and `url` because the source sometimes puts the address in the label. A referendum link alone gives no result.
+- For long business texts, choose one field from `availableTextFields`, request `texts` with that name in `textFields` and `textOffset: 0`, then copy `nextTextOffset` into the next call. Join the original strings before interpreting HTML, since tags can cross chunks. Each call refetches the field. Restart if the source changes.
 - Cite a gazette publication in the language edition you read. Section publications rows belong to one language edition and the page differs between them (13.468 adopted text: BBl 2020 9913 in `de`, FF 2020 9607 in `fr`, FF 2020 8695 in `it`). The string `"null"` and the date 1900-01-01 are placeholders, not values. A missing Official Compilation (AS) row or `referendumDeadline` is not evidence that none exists.
 
 ## Workflows
