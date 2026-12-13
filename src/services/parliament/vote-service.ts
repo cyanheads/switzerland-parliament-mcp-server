@@ -6,7 +6,7 @@
 import type { z } from '@cyanheads/mcp-ts-core';
 import { serializationError } from '@cyanheads/mcp-ts-core/errors';
 import { CANTON_SOURCE } from './canton-mapping.js';
-import { type Language, odataInt32 } from './normalization.js';
+import { type Language, odataInt32, odataString } from './normalization.js';
 import { ODataClient, type ODataPage } from './odata-client.js';
 import {
   countDecisions,
@@ -96,7 +96,12 @@ export async function listMemberDecisions(
   paging: { limit: number; offset: number },
   workflow: WorkflowContext,
   personNumber?: string,
-  scopes: { businessId?: string; sessionId?: string } = {},
+  scopes: {
+    businessId?: string;
+    sessionId?: string;
+    groupCode?: string;
+    decisionCode?: number;
+  } = {},
 ): Promise<ODataPage<MemberDecision>> {
   const mode = voteId === undefined ? 'history' : 'selected';
   const page = await client.collection(
@@ -121,6 +126,10 @@ export async function listMemberDecisions(
           ? []
           : [`BusinessNumber eq ${odataInt32(scopes.businessId)}`]),
         ...(scopes.sessionId === undefined ? [] : [`IdSession eq ${odataInt32(scopes.sessionId)}`]),
+        ...(scopes.groupCode === undefined
+          ? []
+          : [`ParlGroupCode eq ${odataString(scopes.groupCode)}`]),
+        ...(scopes.decisionCode === undefined ? [] : [`Decision eq ${scopes.decisionCode}`]),
       ].join(' and '),
     },
     RawVotingSchema,
@@ -131,6 +140,13 @@ export async function listMemberDecisions(
     verifyVoting(row, voteId, language);
     if (personNumber !== undefined && String(row.PersonNumber) !== personNumber)
       throw serializationError('Parliament returned a member decision for a different person.');
+    if (
+      (scopes.groupCode !== undefined && row.ParlGroupCode?.toUpperCase() !== scopes.groupCode) ||
+      (scopes.decisionCode !== undefined && row.Decision !== scopes.decisionCode)
+    )
+      throw serializationError(
+        'Parliament returned a member row outside the requested parliamentary group or decision.',
+      );
     if (
       (scopes.businessId !== undefined && String(row.BusinessNumber) !== scopes.businessId) ||
       (scopes.sessionId !== undefined && String(row.IdSession) !== scopes.sessionId)

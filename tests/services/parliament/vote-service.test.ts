@@ -19,6 +19,27 @@ let http: ReturnType<typeof parliamentHttp> | undefined;
 afterEach(() => http?.restore());
 
 describe('vote services', () => {
+  it.each([
+    { ParlGroupCode: null, Decision: 2 },
+    { ParlGroupCode: 'B', Decision: 2 },
+    { ParlGroupCode: '-', Decision: 1 },
+    { ParlGroupCode: '-', Decision: null },
+  ])('rejects unrequested group or decision (%o)', async (fields) => {
+    http = parliamentHttp(() =>
+      Response.json({
+        d: { results: [{ ID: 1, IdVote: 500, Language: 'DE', ...fields }], __count: '1' },
+      }),
+    );
+    await expect(
+      withWorkflow(createMockContext(), (workflow) =>
+        listMemberDecisions('500', 'de', { limit: 1, offset: 0 }, workflow, undefined, {
+          groupCode: '-',
+          decisionCode: 2,
+        }),
+      ),
+    ).rejects.toMatchObject({ code: JsonRpcErrorCode.SerializationError });
+  });
+
   it('isolates the checked-in canton citation from mutations in earlier workflow results', async () => {
     http = parliamentHttp(() =>
       Response.json({

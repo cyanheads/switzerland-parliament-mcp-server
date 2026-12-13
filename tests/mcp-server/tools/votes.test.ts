@@ -37,6 +37,139 @@ beforeEach(() => {
 afterEach(() => http.restore());
 
 describe('chparl_get_votes', () => {
+  it('filters a selected vote before paging and counts only the delivered decisions', async () => {
+    members = Array.from({ length: 101 }, (_, i) => ({
+      ...votingRow(i + 1),
+      ParlGroupCode: 'M-E',
+      Decision: 2,
+      DecisionText: 'Nein',
+    }));
+    const input = {
+      mode: 'members',
+      voteId: '500',
+      groupCode: ' m-e ',
+      decisionCode: 2,
+      limit: 101,
+    } as const;
+    const first = await runToolContract(getVotesTool, input);
+    expect(first.structuredContent).toMatchObject({
+      effectiveFilters: { groupCode: 'M-E', decisionCode: 2 },
+      totalCount: 101,
+      returnedCount: 100,
+      nextOffset: 100,
+      decisionCounts: {
+        scope: 'page',
+        counts: [{ decisionCode: 2, count: 100, decisionTexts: ['Nein'] }],
+      },
+    });
+    expect(textContent(first)).toContain('clamped');
+    expectVoteParity(first);
+    const last = await runToolContract(getVotesTool, { ...input, offset: 100 });
+    expect(last.structuredContent).toMatchObject({
+      returnedCount: 1,
+      totalCount: 101,
+      hasMore: false,
+    });
+    expectVoteParity(last);
+    const past = await runToolContract(getVotesTool, { ...input, offset: 101 });
+    expect(textContent(past)).toContain('past the last matching member decision');
+    expectVoteParity(past);
+    const reads = http.calls.filter((c) => c.request.url.includes('/Voting?'));
+    expect(reads).toHaveLength(3);
+    for (const call of reads)
+      expect(new URL(call.request.url).searchParams.get('$filter')).toBe(
+        "Language eq 'DE' and (IdVote eq 500 and ParlGroupCode eq 'M-E' and Decision eq 2)",
+      );
+  });
+
+  it.each(['-', "A'B"])(
+    'combines group %s with a person and escapes the literal',
+    async (groupCode) => {
+      members = [{ ...votingRow(1), ParlGroupCode: groupCode }];
+      const result = await runToolContract(getVotesTool, {
+        mode: 'members',
+        voteId: '500',
+        personNumber: '1001',
+        groupCode,
+      });
+      expect(result.structuredContent).toMatchObject({
+        members: [{ groupCode }],
+        effectiveFilters: { groupCode },
+      });
+      expect(new URL(http.calls[1]?.request.url ?? '').searchParams.get('$filter')).toBe(
+        `Language eq 'DE' and (IdVote eq 500 and PersonNumber eq 1001 and ParlGroupCode eq '${groupCode === '-' ? '-' : "A''B"}')`,
+      );
+      expectVoteParity(result);
+    },
+  );
+
+  it.each([-2147483648, 0, 2147483647])(
+    'keeps open history decision %i with business and session',
+    async (decisionCode) => {
+      members = [
+        {
+          ...votingRow(1),
+          Decision: decisionCode,
+          IdSession: 5107,
+          BusinessNumber: 20991234,
+          Subject: 'History',
+        },
+      ];
+      const result = await runToolContract(getVotesTool, {
+        mode: 'members',
+        personNumber: '1001',
+        decisionCode,
+        sessionId: '5107',
+        businessId: '20991234',
+        groupCode: ' ',
+      });
+      expect(result.structuredContent).toMatchObject({
+        members: [{ subject: 'History', decisionCode }],
+        effectiveFilters: { decisionCode },
+      });
+      expect(WireSchema.parse(result.structuredContent).effectiveFilters).not.toHaveProperty(
+        'groupCode',
+      );
+      expect(new URL(http.calls[1]?.request.url ?? '').searchParams.get('$filter')).toBe(
+        `Language eq 'DE' and (PersonNumber eq 1001 and BusinessNumber eq 20991234 and IdSession eq 5107 and Decision eq ${decisionCode})`,
+      );
+      expectVoteParity(result);
+    },
+  );
+
+  it.each([
+    { groupCode: 'V' },
+    { decisionCode: 0 },
+    { groupCode: 'V', decisionCode: 2, personNumber: '1001' },
+  ])('reports a filtered miss without a second Voting query (%o)', async (filters) => {
+    const result = await runToolContract(getVotesTool, {
+      mode: 'members',
+      voteId: '500',
+      ...filters,
+    });
+    expect(result.structuredContent).toMatchObject({
+      found: true,
+      totalCount: 0,
+      members: [],
+      notice: expect.stringContaining('No member decisions matched'),
+    });
+    expect(textContent(result)).not.toContain('unavailable');
+    expect(http.calls).toHaveLength(2);
+    expectVoteParity(result);
+  });
+
+  it('keeps the published dash distinct from an absent parliamentary group', async () => {
+    members = [
+      { ...votingRow(1), ParlGroupCode: '-' },
+      { ...votingRow(2), ParlGroupCode: null },
+    ];
+    const result = await runToolContract(getVotesTool, { mode: 'members', voteId: '500' });
+    const page = WireSchema.parse(result.structuredContent);
+    expect(page.members?.[0]?.groupCode).toBe('-');
+    expect(page.members?.[1]).not.toHaveProperty('groupCode');
+    expectVoteParity(result);
+  });
+
   it.each([false, true])(
     'reports stable vote seconds from headers, discovery and history (cached=%s)',
     async (cached) => {
@@ -827,6 +960,11 @@ describe('chparl_get_votes', () => {
     { mode: 'groups', voteId: '500', sessionId: '5107' },
     { mode: 'groups', personNumber: '1001', businessId: '20991234' },
     { mode: 'votes', sessionId: '5107', personNumber: '1001' },
+    { mode: 'votes', sessionId: '5107', decisionCode: 0 },
+    { mode: 'votes', sessionId: '5107', groupCode: 'V' },
+    { mode: 'groups', voteId: '500', decisionCode: 1 },
+    { mode: 'groups', voteId: '500', groupCode: 'V' },
+    { mode: 'members', personNumber: '1001', groupCode: 'V' },
   ] as const)('rejects incompatible mode fields before I/O (%o)', async (input) => {
     const result = await runToolContract(getVotesTool, input);
     expect(result.structuredContent).toMatchObject({
@@ -854,6 +992,10 @@ describe('chparl_get_votes', () => {
     { sessionId: '0' },
     { mode: 'members', personNumber: '0' },
     { mode: 'members', personNumber: '1001', sessionId: '-1' },
+    { mode: 'members', voteId: '500', decisionCode: 2147483648 },
+    { mode: 'members', voteId: '500', decisionCode: -2147483649 },
+    { mode: 'members', voteId: '500', decisionCode: 1.5 },
+    { mode: 'members', voteId: '500', groupCode: 'X'.repeat(21) },
   ] as const)('validates numeric boundaries before I/O (%o)', async (input) => {
     const result = await runToolContract(getVotesTool, input);
     expect(result.structuredContent).toMatchObject({
