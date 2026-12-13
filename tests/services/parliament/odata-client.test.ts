@@ -127,6 +127,21 @@ describe('OData request and complete pages', () => {
     expect(() => buildODataUrl({ ...query, orderBy: [] }, 1, 0)).toThrow();
   });
 
+  it('limits wildcard selection to the compact Bulletin projection', () => {
+    const select = ['*', 'Subjects/Meetings/PublicationStatus'];
+    expect(() => buildODataUrl({ ...query, select }, 1, 0)).toThrow();
+    const bulletin = { ...query, entity: 'Transcript', select } as const;
+    expect(buildODataUrl(bulletin, 1, 0).searchParams.get('$select')).toBe(
+      '*,Subjects/Meetings/PublicationStatus',
+    );
+    expect(() => buildODataUrl({ ...bulletin, select: ['*'] }, 1, 0)).toThrow();
+    expect(() => buildODataUrl({ ...bulletin, select: [...select, 'ID'] }, 1, 0)).toThrow();
+    expect(() => buildODataUrl({ ...bulletin, expand: ['*'] }, 1, 0)).toThrow();
+    expect(() =>
+      buildODataUrl({ ...bulletin, orderBy: [{ field: '*', direction: 'desc' }] }, 1, 0),
+    ).toThrow();
+  });
+
   it('accepts verbose bare arrays and strips additive upstream properties', async () => {
     respond(() =>
       Response.json({

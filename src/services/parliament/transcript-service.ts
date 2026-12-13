@@ -26,6 +26,7 @@ import {
   type ODataPage,
   type ODataQuery,
   queryStringBytes,
+  TRANSCRIPT_STATUS_PATH,
 } from './odata-client.js';
 import type { Source } from './provenance.js';
 import {
@@ -44,6 +45,7 @@ import { resolveTranscriptRollCalls } from './transcript-roll-calls.js';
 import type { WorkflowContext } from './workflow.js';
 
 const client = new ODataClient();
+const PASSAGE_PROJECTION = { select: TRANSCRIPT_FIELDS, expand: ['Subjects/Meetings'] } as const;
 const RawSubjectSchema = z.object({
   IdSubject: Int64IdSchema,
   BusinessNumber: RawId,
@@ -84,7 +86,7 @@ export async function getTranscript(
   workflow: WorkflowContext,
 ): Promise<Transcript | undefined> {
   const raw = await client.entity(
-    { entity: 'Transcript', id, language, select: TRANSCRIPT_FIELDS },
+    { entity: 'Transcript', id, language, ...PASSAGE_PROJECTION },
     RawTranscriptSchema,
     workflow,
   );
@@ -112,8 +114,7 @@ const MEETING_COUNCIL = { N: 1, S: 2 } as const satisfies Record<
 
 /** A business's debate subjects, or that more than the cap match. */
 type BusinessSubjects =
-  | { readonly tooBroad: false; readonly subjects: string[] }
-  | { readonly tooBroad: true };
+  { readonly tooBroad: false; readonly subjects: string[] } | { readonly tooBroad: true };
 
 /**
  * Read a business's debate subjects, narrowed by `meeting` predicates on each subject's meeting.
@@ -236,14 +237,18 @@ export async function searchTranscripts(
   if (filters.type !== undefined) predicates.push(`Type eq ${filters.type}`);
   if (filters.query !== undefined)
     predicates.push(`substringof(${odataString(filters.query)},Text)`);
+  const query: ODataQuery = {
+    entity: 'Transcript',
+    language: filters.language,
+    ...PASSAGE_PROJECTION,
+    orderBy: PASSAGE_ORDER,
+    filter: predicates.join(' and '),
+  };
+  // Keep the same projection through continuations, even when a wider skip would cross the limit.
+  const compact =
+    queryStringBytes(buildODataUrl(query, paging.limit, MAX_SOURCE_SKIP)) > MAX_QUERY_STRING_BYTES;
   const page = await client.collection(
-    {
-      entity: 'Transcript',
-      language: filters.language,
-      select: TRANSCRIPT_FIELDS,
-      orderBy: PASSAGE_ORDER,
-      filter: predicates.join(' and '),
-    },
+    compact ? { ...query, select: ['*', TRANSCRIPT_STATUS_PATH] } : query,
     RawTranscriptSchema,
     paging,
     workflow,

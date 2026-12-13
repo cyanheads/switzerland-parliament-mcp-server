@@ -77,12 +77,15 @@ const UNAVAILABLE_LOOKUP = {
   bound_expired: 'did not finish within its 10-second bound',
 } satisfies Record<TranscriptLookupUnavailableReason, string>;
 
-/** Distinguish omitted enrichment caused by an unavailable lookup from a completed lookup. */
-function lookupNotice(
+/** A draft warning applies only to the delivered passages. */
+function passageNotice(
+  transcripts: Output['transcripts'],
   subjectUnavailable: TranscriptLookupUnavailableReason | undefined,
   rollCallUnavailable: TranscriptLookupUnavailableReason | undefined,
 ): string | undefined {
   return joinNotices(
+    transcripts.some((passage) => passage.publicationStatus === 'draft') &&
+      'This result includes draft Bulletin material. Recheck publicationStatus before quoting it as final.',
     subjectUnavailable !== undefined &&
       `The debate subject lookup ${UNAVAILABLE_LOOKUP[subjectUnavailable]}, so subjectBusinesses is omitted; the passages are complete. Retry chparl_search_transcripts with the same arguments after a short wait to resolve their businesses.`,
     rollCallUnavailable !== undefined &&
@@ -126,14 +129,14 @@ const EnrichmentSchema = z.object({
     .string()
     .optional()
     .describe(
-      'Combined clamp, empty-result, past-end, unavailable-lookup, or oversized exact-passage guidance.',
+      'Combined draft, clamp, empty-result, past-end, unavailable-lookup, or oversized exact-passage guidance.',
     ),
 });
 
 /** Read original debate text in both councils through exact passage or bounded search scopes. */
 export const searchTranscriptsTool = tool('chparl_search_transcripts', {
   description:
-    'Find Amtliches Bulletin passages by business, debate subject, speaker, session, council, passage type, or inclusive meeting dates. Supply at least a business, subject, speaker, session, or date bound. Scope text substring queries with businessId, subjectId, sessionId, or a closed date range of at most 31 calendar days. Searches return metadata by default, with match previews for visible text-query matches. includeText returns whole original passages, and an exact transcriptId defaults to full text. Metadata language never translates the speaker text; missing LanguageOfText remains unknown. Business searches cover every associated subject up to 20; a business with more is searched when council, a sessionId without leading zeroes, or date bounds leave at most 20 of its subjects, and otherwise requires selecting subjectId through chparl_get_business section subjects. subjectBusinesses lists the businesses published for each delivered subjectId; pass a subjectBusinesses[].businesses[].businessId to chparl_get_business or chparl_get_votes. Pass a Nationalrat announcement’s rollCallVoteId as voteId to chparl_get_votes. The passage’s original voteId is a Bulletin registration. Searches run in debate order, oldest first: meeting day, sitting, debate subject, then speaking order (sortOrder) within the subject. Follow nextOffset with unchanged filters.',
+    'Find Amtliches Bulletin passages by business, debate subject, speaker, session, council, passage type, or inclusive meeting dates. Supply at least a business, subject, speaker, session, or date bound. Scope text substring queries with businessId, subjectId, sessionId, or a closed date range of at most 31 calendar days. Check publicationStatus before quoting a passage. modifiedAt is the passage modification time, not the meeting’s publication date. Searches return metadata by default, with match previews for visible text-query matches. includeText returns whole original passages, and an exact transcriptId defaults to full text. Metadata language never translates the speaker text; missing LanguageOfText remains unknown. Business searches cover every associated subject up to 20; a business with more is searched when council, a sessionId without leading zeroes, or date bounds leave at most 20 of its subjects, and otherwise requires selecting subjectId through chparl_get_business section subjects. subjectBusinesses lists the businesses published for each delivered subjectId; pass a subjectBusinesses[].businesses[].businessId to chparl_get_business or chparl_get_votes. Pass a Nationalrat announcement’s rollCallVoteId as voteId to chparl_get_votes. The passage’s original voteId is a Bulletin registration. Searches run in debate order, oldest first: meeting day, sitting, debate subject, then speaking order (sortOrder) within the subject. Follow nextOffset with unchanged filters.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
     language: LanguageSchema.describe(
@@ -339,16 +342,16 @@ export const searchTranscriptsTool = tool('chparl_search_transcripts', {
           }),
           provenance: provenance(workflow.sources),
         };
-        const unavailable = lookupNotice(subjectUnavailable, rollCallUnavailable);
+        const guidance = passageNotice(transcripts, subjectUnavailable, rollCallUnavailable);
         const oversized =
           completeResultBytes(output, {
             effectiveFilters: filters,
-            ...(unavailable !== undefined && { notice: unavailable }),
+            ...(guidance !== undefined && { notice: guidance }),
           }) >= WHOLE_RESULT_NOTICE_BYTES;
         const notice = joinNotices(
           oversized &&
             `This indivisible passage, its enrichment, or its provenance exceeds 24000 bytes and is returned whole. Retrieve it with chparl_search_transcripts arguments ${JSON.stringify({ transcriptId: input.transcriptId, language: input.language, includeText })}.`,
-          unavailable,
+          guidance,
         );
         ctx.enrich({ effectiveFilters: filters, ...(notice !== undefined && { notice }) });
         return output;
@@ -367,7 +370,7 @@ export const searchTranscriptsTool = tool('chparl_search_transcripts', {
             : isPastEnd(result.totalCount, paging.offset)
               ? 'The requested offset is past the last matching passage. Retry chparl_search_transcripts with the same filters and offset:0.'
               : 'No Bulletin passages matched these filters. Use chparl_get_business with section subjects, or chparl_list_reference with topic sessions, then retry chparl_search_transcripts.'),
-        lookupNotice(subjectUnavailable, rollCallUnavailable),
+        passageNotice(transcripts, subjectUnavailable, rollCallUnavailable),
       );
       ctx.enrich({
         effectiveFilters: filters,

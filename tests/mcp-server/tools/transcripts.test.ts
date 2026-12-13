@@ -79,6 +79,72 @@ function lookupUrls(): URL[] {
 }
 
 describe('chparl_search_transcripts', () => {
+  it('reads the draft meeting and passage modification afresh on exact metadata requests', async () => {
+    for (const status of ['draft', 'final']) {
+      rows = [
+        {
+          ...transcriptRow,
+          Subjects: { Meetings: { PublicationStatus: status } },
+          Modified: '/Date(1796998489114)/',
+        },
+      ];
+      const result = await runToolContract(searchTranscriptsTool, {
+        transcriptId,
+        includeText: false,
+      });
+      expect(result.structuredContent).toMatchObject({
+        transcripts: [{ publicationStatus: status, modifiedAt: '2026-12-11T14:14:49.114' }],
+      });
+      if (status === 'draft') expect(textContent(result)).toContain('draft Bulletin');
+      else expect(result.structuredContent).not.toHaveProperty('notice');
+      expectVoteParity(result);
+      const params = new URL(http.calls.at(-2)?.request.url ?? '').searchParams;
+      expect(params.get('$expand')).toBe('Subjects/Meetings');
+      expect(params.get('$select')?.split(',')).toEqual(
+        expect.arrayContaining(['Modified', 'Subjects/Meetings/PublicationStatus']),
+      );
+    }
+  });
+
+  it('combines mixed-page draft guidance with clamping, preserving sparse and unknown fields', async () => {
+    rows = [
+      { ...transcriptRow, ID: '1', Subjects: { Meetings: null }, Modified: '/Date(123)/' },
+      { ...transcriptRow, ID: '2', Subjects: { Meetings: { PublicationStatus: ' Editor ' } } },
+      { ...transcriptRow, ID: '3', Subjects: { Meetings: { PublicationStatus: 'draft' } } },
+      { ...transcriptRow, ID: '4', Subjects: null },
+    ];
+    const result = await runToolContract(searchTranscriptsTool, { subjectId, limit: 101 });
+    const page = WireSchema.parse(result.structuredContent);
+    expect(page.transcripts[0]?.modifiedAt).toBe('1970-01-01T00:00:00.123');
+    expect(page.transcripts[0]).not.toHaveProperty('publicationStatus');
+    expect(page.transcripts[1]?.publicationStatus).toBe(' Editor ');
+    expect(page.transcripts[1]).not.toHaveProperty('modifiedAt');
+    expect(page.transcripts[3]).not.toHaveProperty('publicationStatus');
+    expect(page.notice).toContain('draft Bulletin');
+    expect(page.notice).toContain('clamped');
+    expectVoteParity(result);
+    const first = await runToolContract(searchTranscriptsTool, { subjectId, limit: 2 });
+    expect(first.structuredContent).not.toHaveProperty('notice');
+    expectVoteParity(first);
+  });
+
+  it('retains draft, oversized and failed lookup notices together on full text', async () => {
+    rows = [
+      {
+        ...transcriptRow,
+        Subjects: { Meetings: { PublicationStatus: 'draft' } },
+        Text: 'a'.repeat(25000),
+      },
+    ];
+    routeLookup(() => Response.json({}, { status: 400 }));
+    const result = await runToolContract(searchTranscriptsTool, { transcriptId });
+    const page = WireSchema.parse(result.structuredContent);
+    expect(page.notice).toContain('draft Bulletin');
+    expect(page.notice).toContain('24000');
+    expect(page.notice).toContain('subject lookup');
+    expectVoteParity(result);
+  });
+
   it('retains the precision of plain source dates and omits unpublished times', async () => {
     rows = [
       {

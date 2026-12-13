@@ -21,7 +21,7 @@ import {
   RawText,
   utf8ByteLength,
 } from './normalization.js';
-import { odataEntityUrl } from './odata-client.js';
+import { odataEntityUrl, TRANSCRIPT_STATUS_PATH } from './odata-client.js';
 import { transcriptMatch } from './transcript-match.js';
 
 /** Text remains selected in metadata mode so its actual UTF-8 size can be measured. */
@@ -29,6 +29,8 @@ export const TRANSCRIPT_FIELDS = [
   'ID',
   'Language',
   'IdSubject',
+  'Modified',
+  TRANSCRIPT_STATUS_PATH,
   'PersonNumber',
   'SpeakerFirstName',
   'SpeakerLastName',
@@ -57,6 +59,12 @@ export const RawTranscriptSchema = z.object({
   ID: Int64IdSchema,
   Language: RawLanguage,
   IdSubject: Int64IdSchema.nullish(),
+  Modified: RawDate,
+  Subjects: z
+    .object({
+      Meetings: z.object({ PublicationStatus: RawText }).nullish(),
+    })
+    .nullish(),
   PersonNumber: RawInt32,
   SpeakerFirstName: RawText,
   SpeakerLastName: RawText,
@@ -91,6 +99,16 @@ export const TranscriptSchema = z
       'Selected metadata row language; original text is never translated.',
     ),
     sourceUrl: z.string().describe('Exact HTTPS OData composite-key passage URL.'),
+    publicationStatus: z
+      .string()
+      .optional()
+      .describe(
+        'Meeting publication status as published, such as draft or final. Absent means unknown.',
+      ),
+    modifiedAt: z
+      .string()
+      .optional()
+      .describe('Last modification of this passage, without an inferred time zone.'),
     subjectId: z
       .string()
       .optional()
@@ -213,6 +231,7 @@ export function normalizeTranscript(
     throw serializationError('Parliament returned a passage in a different metadata language.');
   const startTime = raw.StartTimeWithTimezone ?? raw.Start;
   const endTime = raw.EndTimeWithTimezone ?? raw.End;
+  const publicationStatus = raw.Subjects?.Meetings?.PublicationStatus;
   const registration =
     raw.Type === 2 && raw.VoteId != null ? Int32IdSchema.safeParse(raw.VoteId) : undefined;
   const match =
@@ -221,6 +240,8 @@ export function normalizeTranscript(
     transcriptId: raw.ID,
     metadataLanguage: language,
     sourceUrl: `${odataEntityUrl('Transcript', odataInt64(raw.ID), language)}?$format=json`,
+    ...(publicationStatus != null && { publicationStatus }),
+    ...(raw.Modified != null && { modifiedAt: raw.Modified }),
     ...(raw.IdSubject != null && { subjectId: raw.IdSubject }),
     ...(raw.PersonNumber != null && { personNumber: String(raw.PersonNumber) }),
     ...(raw.SpeakerFirstName != null && { speakerFirstName: raw.SpeakerFirstName }),

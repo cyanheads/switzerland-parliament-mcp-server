@@ -80,6 +80,21 @@ function subjectsFixture(count: number, withCount: boolean, sourcePageSize = 20)
 }
 
 describe('transcript relationship service', () => {
+  it('keeps the full business text predicate near the encoded query limit', async () => {
+    subjectsFixture(20, true);
+    const query = 'é'.repeat(129);
+    const result = await runToolContract(searchTranscriptsTool, { businessId: '20991234', query });
+    expect(result.structuredContent).toMatchObject({ returnedCount: 20, totalCount: 20 });
+    const request = http?.calls
+      .map((call) => new URL(call.request.url))
+      .find((url) => url.pathname === '/odata.svc/Transcript');
+    expect(request?.searchParams.get('$filter')).toContain(`substringof('${query}',Text)`);
+    expect(request?.searchParams.get('$expand')).toBe('Subjects/Meetings');
+    expect(request?.searchParams.get('$select')).toContain('Subjects/Meetings/PublicationStatus');
+    expect((request?.search.length ?? Infinity) - 1).toBeLessThanOrEqual(2048);
+    expectVoteParity(result);
+  });
+
   it('joins every subject across source pages rather than reading the Business/Transcripts navigation', async () => {
     const subjects = subjectsFixture(7, true, 3);
     const result = await runToolContract(searchTranscriptsTool, { businessId: '20991234' });

@@ -32,6 +32,9 @@ const PARLIAMENT_ORIGIN = 'https://ws.parlament.ch';
  */
 export const MAX_QUERY_STRING_BYTES = 2048;
 
+/** The nested selection retained alongside all scalar fields on long Bulletin queries. */
+export const TRANSCRIPT_STATUS_PATH = 'Subjects/Meetings/PublicationStatus';
+
 /** Encoded query-string length without its `?`; percent-encoding leaves it all ASCII, so chars are bytes. */
 export function queryStringBytes(url: URL): number {
   return url.search.length - 1;
@@ -191,8 +194,14 @@ export function buildODataUrl(query: ODataQuery, limit: number, offset: number):
   if (query.select.length === 0 || query.orderBy.length === 0) {
     throw internalError('Parliament queries require an explicit projection and stable order.');
   }
+  // Only the compact Bulletin projection may select all scalar fields alongside a nested status.
+  const compactTranscript =
+    query.entity === 'Transcript' &&
+    query.select[0] === '*' &&
+    query.select[1] === TRANSCRIPT_STATUS_PATH &&
+    query.select.length === 2;
   for (const field of [
-    ...query.select,
+    ...(compactTranscript ? query.select.slice(1) : query.select),
     ...(query.expand ?? []),
     ...query.orderBy.map((order) => order.field),
   ]) {
