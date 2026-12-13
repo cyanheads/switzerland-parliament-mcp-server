@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.2.4](changelog/0.2.x/0.2.4.md) — 2026-12-13
+
+Read large business texts in UTF-8 chunks, follow committee and referendum links by bill, and filter roll calls by group and decision.
+
 ## [0.2.3](changelog/0.2.x/0.2.3.md) — 2026-12-10
 
 Published business roles, full-name member search, and roll-call links from Bulletin vote announcements.
