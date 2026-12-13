@@ -39,8 +39,8 @@ const RawSubjectExpansionSchema = z.object({
 });
 
 /**
- * A resolution's one expanded Bill: `Resolution` has no business number of its own, so the bill names
- * the business and bill a decision belongs to. A deferred link carries no Language, so it fails
+ * Decisions and bill links identify their business only through the expanded Bill.
+ * A deferred link carries no Language, so it fails
  * validation instead of passing as an unknown business.
  */
 const RawBillExpansionSchema = z.object({
@@ -74,6 +74,11 @@ const RawSectionSchema = z.object({
   RelatedBusinessTypeAbbreviation: RawText,
   PriorityCode: RawText,
   IdBill: z.guid().nullish(),
+  LinkText: RawText,
+  LinkType: RawText,
+  LinkTypeId: RawInt32,
+  LinkUrl: RawText,
+  StartDate: RawDate,
   CommitteeNumber: RawInt32,
   CommitteeName: RawText,
   Abbreviation: RawText,
@@ -113,6 +118,16 @@ const RawSectionSchema = z.object({
   IsOldPublicationFormat: z.boolean().nullish(),
 });
 
+const RawSubjectSectionSchema = RawSectionSchema.extend({
+  IdSubject: Int64IdSchema,
+  BusinessNumber: RawId,
+  // Present on every row: null is an unknown meeting, an absent key a dropped expansion.
+  Subjects: RawSubjectExpansionSchema.nullable(),
+});
+const RawGuidSectionSchema = RawSectionSchema.extend({ ID: z.guid() });
+// A null, deferred, or dropped bill leaves the row's business unknown.
+const RawBillSectionSchema = RawGuidSectionSchema.extend({ Bills: RawBillExpansionSchema });
+
 /**
  * Every field a relationship mapping can emit; absent source values remain unknown. Each row schema
  * below picks exactly the fields its section's `$select` lets the mapping emit: the tool's output
@@ -142,6 +157,14 @@ const BusinessSectionItemSchema = z.object({
   typeAbbreviation: z.string().optional().describe('Related business type abbreviation.'),
   priorityCode: z.string().optional().describe('Published relationship priority code.'),
   billId: z.string().optional().describe('Linked bill GUID.'),
+  linkText: z.string().optional().describe('Original LinkText, sometimes a URL.'),
+  linkType: z.string().optional().describe('Published link category in the metadata language.'),
+  linkTypeId: z.string().optional().describe('Published link category code.'),
+  url: z.string().optional().describe('Original LinkUrl, which can contain spaces or prose.'),
+  startDate: z
+    .string()
+    .optional()
+    .describe('Published start of this link, part of its source key.'),
   resolutionNumber: z
     .number()
     .int()
@@ -310,6 +333,19 @@ export const BillRowSchema = BusinessSectionItemSchema.pick({
   sourceUrl: true,
 }).describe('One linked bill row.');
 
+/** Published links, including links on bill zero. */
+export const BillLinkRowSchema = BusinessSectionItemSchema.pick({
+  id: true,
+  modifiedAt: true,
+  billNumber: true,
+  billId: true,
+  linkText: true,
+  linkType: true,
+  linkTypeId: true,
+  url: true,
+  startDate: true,
+}).describe('One published bill link. The same URL can occur on several bills.');
+
 /** One `relatedBusiness` row of chparl_get_business. */
 export const RelatedBusinessRowSchema = BusinessSectionItemSchema.pick({
   id: true,
@@ -406,8 +442,7 @@ type Definition = {
   entity: ODataQuery['entity'];
   /**
    * Path to the business number the section filters on. Absent means a top-level `BusinessNumber`,
-   * selected beside Language; `Resolution` has none (selecting one is HTTP 400) and reaches it only
-   * through its one `Bills` navigation, which its own fields select.
+   * selected beside Language. Decisions and bill links reach it through their Bills navigation.
    */
   businessNumberPath?: 'Bills/BusinessNumber';
   expand?: ODataQuery['expand'];
@@ -447,6 +482,29 @@ const definitions: Record<BusinessRelationshipSection, Definition> = {
     ],
     orderBy: [
       { field: 'BillNumber', direction: 'asc' },
+      { field: 'ID', direction: 'asc' },
+    ],
+  },
+  bill_links: {
+    entity: 'BillLink',
+    businessNumberPath: 'Bills/BusinessNumber',
+    expand: ['Bills'],
+    fields: [
+      'ID',
+      'IdBill',
+      'LinkText',
+      'LinkType',
+      'LinkTypeId',
+      'LinkUrl',
+      'StartDate',
+      'Modified',
+      'Bills/Language',
+      'Bills/BusinessNumber',
+      'Bills/BillNumber',
+    ],
+    orderBy: [
+      { field: 'Bills/BillNumber', direction: 'asc' },
+      { field: 'StartDate', direction: 'asc' },
       { field: 'ID', direction: 'asc' },
     ],
   },
@@ -574,8 +632,7 @@ const definitions: Record<BusinessRelationshipSection, Definition> = {
 
 /**
  * Page the chosen section directly; deferred or partial navigation collections are never used. The
- * subjects section expands each row's single Subject and Meeting, and the resolutions section each
- * row's single Bill, in the same request.
+ * subjects section expands the Subject and Meeting, decisions and links the Bill, in the same request.
  */
 export async function listBusinessSection(
   businessId: string,
@@ -587,16 +644,10 @@ export async function listBusinessSection(
   const definition = definitions[section];
   const schema: z.ZodType<z.infer<typeof RawSectionSchema>> =
     section === 'subjects'
-      ? RawSectionSchema.extend({
-          IdSubject: Int64IdSchema,
-          BusinessNumber: RawId,
-          // Present on every row: null is an unknown meeting, an absent key a dropped expansion.
-          Subjects: RawSubjectExpansionSchema.nullable(),
-        })
-      : section === 'resolutions'
-        ? // A null, deferred, or dropped bill leaves the row's business unknown.
-          RawSectionSchema.extend({ ID: z.guid(), Bills: RawBillExpansionSchema })
-        : RawSectionSchema.extend({ ID: z.guid() });
+      ? RawSubjectSectionSchema
+      : definition.businessNumberPath === 'Bills/BusinessNumber'
+        ? RawBillSectionSchema
+        : RawGuidSectionSchema;
   const page = await client.collection(
     {
       entity: definition.entity,
@@ -668,6 +719,11 @@ export async function listBusinessSection(
         }),
         ...(raw.PriorityCode != null && { priorityCode: raw.PriorityCode }),
         ...(raw.IdBill != null && { billId: raw.IdBill }),
+        ...(raw.LinkText != null && { linkText: raw.LinkText }),
+        ...(raw.LinkType != null && { linkType: raw.LinkType }),
+        ...(raw.LinkTypeId != null && { linkTypeId: String(raw.LinkTypeId) }),
+        ...(raw.LinkUrl != null && { url: raw.LinkUrl }),
+        ...(raw.StartDate != null && { startDate: raw.StartDate }),
         ...(raw.ResolutionNumber != null && { resolutionNumber: raw.ResolutionNumber }),
         ...(raw.ResolutionDate != null && { resolutionDate: raw.ResolutionDate }),
         ...(raw.ResolutionId != null && { resolutionTypeId: String(raw.ResolutionId) }),

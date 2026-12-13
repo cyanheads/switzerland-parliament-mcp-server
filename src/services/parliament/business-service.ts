@@ -60,7 +60,7 @@ export async function resolveBusiness(
   identifier: string,
   language: Language,
   workflow: WorkflowContext,
-  detail = false,
+  projection: 'summary' | 'detail' | keyof typeof BUSINESS_TEXT_FIELDS = 'summary',
 ): Promise<RawBusiness | undefined> {
   const id = BusinessIdentifierSchema.parse(identifier);
   let canonical = id;
@@ -95,12 +95,16 @@ export async function resolveBusiness(
     if (!match) return undefined;
     canonical = String(match.ID);
   }
+  // Each chunk refetches its field. Other texts on the same business can be megabytes long.
+  const select: string[] = [...BUSINESS_SUMMARY_FIELDS];
+  if (projection === 'detail') select.push(...BUSINESS_DETAIL_FIELDS);
+  else if (projection !== 'summary') select.push(BUSINESS_TEXT_FIELDS[projection]);
   const raw = await client.entity(
     {
       entity: 'Business',
       id: canonical,
       language,
-      select: [...BUSINESS_SUMMARY_FIELDS, ...(detail ? BUSINESS_DETAIL_FIELDS : [])],
+      select,
     },
     RawBusinessSchema,
     workflow,

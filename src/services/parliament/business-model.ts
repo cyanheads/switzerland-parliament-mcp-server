@@ -62,6 +62,7 @@ export const BusinessSectionSchema = z.enum([
   'texts',
   'status_history',
   'bills',
+  'bill_links',
   'related_business',
   'preconsultations',
   'subjects',

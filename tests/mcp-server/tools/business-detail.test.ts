@@ -252,6 +252,38 @@ const relationCases = [
     },
   },
   {
+    section: 'bill_links',
+    entity: 'BillLink',
+    key: 'billLinks',
+    filter: "Language eq 'DE' and (Bills/BusinessNumber eq 20991234)",
+    select:
+      'Language,ID,IdBill,LinkText,LinkType,LinkTypeId,LinkUrl,StartDate,Modified,Bills/Language,Bills/BusinessNumber,Bills/BillNumber',
+    order: 'Bills/BillNumber asc,StartDate asc,ID asc',
+    expand: 'Bills',
+    row: {
+      ID: guid,
+      IdBill: guid,
+      LinkText: 'Gutachten [BJ]',
+      LinkType: 'Kommissionsunterlagen',
+      LinkTypeId: 1,
+      LinkUrl: 'https://example.test/link',
+      StartDate: '/Date(123)/',
+      Modified: '/Date(1000)/',
+      Bills: { Language: 'DE', BusinessNumber: 20991234, BillNumber: 0 },
+    },
+    expected: {
+      id: guid,
+      billId: guid,
+      billNumber: 0,
+      linkText: 'Gutachten [BJ]',
+      linkType: 'Kommissionsunterlagen',
+      linkTypeId: '1',
+      url: 'https://example.test/link',
+      startDate: '1970-01-01T00:00:00.123',
+      modifiedAt: modified,
+    },
+  },
+  {
     section: 'publications',
     entity: 'Objective',
     key: 'publications',
@@ -309,15 +341,16 @@ const longFields = {
   preconsultations: ['CommitteeName', 'committeeName'],
   subjects: ['Title', 'title'],
   resolutions: ['ResolutionText', 'resolutionText'],
+  bill_links: ['LinkText', 'linkText'],
   publications: ['PublicationText', 'publicationText'],
 } as const;
 
-/** A case row as its section's query returns it; a Resolution row carries its business only on Bills. */
+/** Decisions and links carry their business only on Bills. */
 function sourceRow(section: string, row: object): Record<string, unknown> {
   return {
     ...row,
     Language: 'DE',
-    ...(section !== 'resolutions' && { BusinessNumber: 20991234 }),
+    ...(section !== 'resolutions' && section !== 'bill_links' && { BusinessNumber: 20991234 }),
   };
 }
 
@@ -378,6 +411,11 @@ const selectableValues: Record<string, unknown> = {
   'Bills/Language': 'DE',
   'Bills/BusinessNumber': 20991234,
   'Bills/BillNumber': 0,
+  LinkText: 'L',
+  LinkType: 'T',
+  LinkTypeId: 0,
+  LinkUrl: 'https://example.test/link',
+  StartDate: '/Date(0)/',
   ReferenceType: 1,
   ReferenceTypeName: 'R',
   ReferenceText: 'R',
@@ -419,6 +457,24 @@ const AdvertisedRowsSchema = z.object({
 });
 
 describe('chparl_get_business', () => {
+  it('keeps a selected empty string distinct from an absent text field', async () => {
+    serveBusiness({ ...businessRow, Proceedings: '', Description: null });
+    const result = await runToolContract(getBusinessTool, {
+      businessId: '20991234',
+      section: 'texts',
+      textFields: ['proceedings', 'description'],
+    });
+    expect(result.structuredContent).toMatchObject({
+      textDocument: {
+        kind: 'full',
+        proceedings: '',
+        unavailableTextFields: ['description'],
+        references: [],
+      },
+    });
+    expectBusinessParity(result);
+  });
+
   it('discloses every overview field and byte availability without implicit relationships or large text', async () => {
     serveBusiness({
       ...businessRow,
@@ -1193,7 +1249,7 @@ describe('chparl_get_business', () => {
       bills: { ...resolutionBill(1), BusinessNumber: null },
     },
     { name: 'a missing expansion', bills: undefined },
-  ])('rejects a resolution with $name as a serialization error', async ({ bills }) => {
+  ])('rejects a resolution or bill link with $name as a serialization error', async ({ bills }) => {
     const { Bills: _joined, ...unjoined } = resolutionSource({ ResolutionText: 'Annahme' });
     serveSectionRows([{ ...unjoined, ...(bills !== undefined && { Bills: bills }) }]);
     const result = await runToolContract(getBusinessTool, {
@@ -1205,6 +1261,95 @@ describe('chparl_get_business', () => {
     });
     expect(result.structuredContent).not.toHaveProperty('resolutions');
     expect(http.calls).toHaveLength(2);
+
+    serveSectionRows([
+      {
+        ID: guid,
+        Language: 'DE',
+        IdBill: guid,
+        LinkText: 'Document',
+        LinkUrl: 'https://example.test/report',
+        StartDate: '/Date(0)/',
+        ...(bills !== undefined && { Bills: bills }),
+      },
+    ]);
+    const links = await runToolContract(getBusinessTool, {
+      businessId: '20991234',
+      section: 'bill_links',
+    });
+    expect(links.structuredContent).toMatchObject({
+      error: { code: JsonRpcErrorCode.SerializationError },
+    });
+    expect(links.structuredContent).not.toHaveProperty('billLinks');
+    expect(http.calls).toHaveLength(2);
+  });
+
+  it('keeps repeated and reversed bill links, exact labels and navigable destinations', async () => {
+    const url = ' https://example.test/document 1';
+    const link = {
+      ID: rowId(1),
+      Language: 'DE',
+      IdBill: guid,
+      LinkText: 'Report',
+      LinkUrl: url,
+      StartDate: '/Date(0)/',
+      LinkType: null,
+      LinkTypeId: null,
+      Modified: null,
+      Bills: resolutionBill(0),
+    };
+    serveSectionRows([
+      link,
+      { ...link, ID: rowId(2), IdBill: rowId(3), Bills: resolutionBill(1) },
+      {
+        ...link,
+        ID: rowId(3),
+        LinkText: 'https://example.test/file',
+        LinkUrl: 'Rapport pour la CEATE-E',
+      },
+    ]);
+    const result = await runToolContract(getBusinessTool, {
+      businessId: '20991234',
+      section: 'bill_links',
+    });
+    const rows = getBusinessTool.output.parse(result.structuredContent).billLinks;
+    expect(rows?.[0]).toEqual({
+      id: rowId(1),
+      billId: guid,
+      billNumber: 0,
+      linkText: 'Report',
+      url,
+      startDate: '1970-01-01T00:00:00.000',
+    });
+    expect(rows?.[1]).toMatchObject({ billNumber: 1, url });
+    expect(rows?.[2]).toMatchObject({
+      linkText: 'https://example.test/file',
+      url: 'Rapport pour la CEATE-E',
+    });
+    const { links } = expectBusinessParity(result);
+    expect(links.filter((href) => href === 'https://example.test/document%201')).toHaveLength(2);
+    expect(links).toContain('https://example.test/file');
+    expect(links).not.toContain('Rapport pour la CEATE-E');
+  });
+
+  it('distinguishes an empty bill link page from a missing business', async () => {
+    serveSectionRows([]);
+    const input = { businessId: '20991234', section: 'bill_links' } as const;
+    const empty = await runToolContract(getBusinessTool, input);
+    expect(empty.structuredContent).toMatchObject({
+      found: true,
+      billLinks: [],
+      totalCount: 0,
+      hasMore: false,
+    });
+    expect(textContent(empty)).toContain('no published records');
+    expectBusinessParity(empty);
+    serveBusiness(null);
+    const missing = await runToolContract(getBusinessTool, input);
+    expect(missing.structuredContent).toMatchObject({ found: false });
+    expect(missing.structuredContent).not.toHaveProperty('billLinks');
+    expect(http.calls).toHaveLength(1);
+    expectBusinessParity(missing);
   });
 
   it.each(['resolutions', 'publications'] as const)(
@@ -1417,6 +1562,176 @@ describe('chparl_get_business', () => {
       expectBusinessParity(pastEnd);
     },
   );
+
+  const selected = {
+    businessId: '20991234',
+    section: 'texts',
+    textFields: ['proceedings'],
+  } as const;
+
+  it('clips at the last tag boundary only with more text and indexes the returned tags', async () => {
+    const first = '<p><a href="/a">';
+    const last = 'text<img src="/b">end';
+    serveBusiness({ ...businessRow, Proceedings: first + last, Description: '<a href="/other">' });
+    const partial = await runToolContract(getBusinessTool, {
+      ...selected,
+      textLength: first.length + 8,
+    });
+    expect(partial.structuredContent).toMatchObject({
+      effectiveFilters: { textOffset: 0, textLength: first.length + 8 },
+      textDocument: {
+        kind: 'chunk',
+        proceedings: first,
+        nextTextOffset: first.length,
+        references: [{ kind: 'link', originalUrl: '/a' }],
+      },
+    });
+    expectBusinessParity(partial);
+    const rest = await runToolContract(getBusinessTool, { ...selected, textOffset: first.length });
+    expect(rest.structuredContent).toMatchObject({
+      effectiveFilters: { textOffset: first.length, textLength: 24000 },
+      textDocument: { proceedings: last, references: [{ kind: 'image', originalUrl: '/b' }] },
+    });
+    expect(rest.structuredContent).not.toHaveProperty('textDocument.nextTextOffset');
+    expectBusinessParity(rest);
+    expect(http.calls).toHaveLength(2);
+    for (const { request } of http.calls) {
+      const fields = new URL(request.url).searchParams.get('$select')?.split(',');
+      expect(fields).toContain('Proceedings');
+      expect(fields).not.toContain('Description');
+      expect(fields).not.toContain('FederalCouncilResponseText');
+    }
+  });
+
+  it.each([
+    [0, 3, '<a ', 0, 3],
+    [3, 9, 'href="/a"', 3, 12],
+    [12, 1, '>', 12, 13],
+    [13, 4, 'é', 13, 15],
+    [14, 3, '界', 15, 18],
+    [16, 1, 'a', 18, 19],
+    [19, 2, '💡', 19, undefined],
+  ] as const)(
+    'reads from byte %i with a %i byte window',
+    async (textOffset, textLength, value, start, next) => {
+      serveBusiness({ ...businessRow, Proceedings: '<a href="/a">é界a💡' });
+      const result = await runToolContract(getBusinessTool, {
+        ...selected,
+        textOffset,
+        textLength,
+      });
+      expect(result.structuredContent).toMatchObject({
+        effectiveFilters: { textOffset, textLength },
+        textDocument: { textOffset: start, proceedings: value, references: [] },
+      });
+      expect(
+        getBusinessTool.output.parse(result.structuredContent).textDocument?.nextTextOffset,
+      ).toBe(next);
+      expect(result.structuredContent).not.toHaveProperty('textDocument.notice');
+      expectBusinessParity(result);
+    },
+  );
+
+  it.each([
+    ['', 0, 0],
+    ['é', 1, 2],
+    ['é', 2, 2],
+    ['é', Number.MAX_SAFE_INTEGER, 2],
+  ] as const)(
+    'returns a terminal empty chunk of %j at %i and combines notices',
+    async (source, textOffset, size) => {
+      serveBusiness({ ...businessRow, Proceedings: source });
+      const result = await runToolContract(getBusinessTool, {
+        ...selected,
+        textOffset,
+        textLength: 1_000_001,
+      });
+      expect(result.structuredContent).toMatchObject({
+        effectiveFilters: { textOffset, textLength: 1_000_000 },
+        notice: expect.stringContaining('clamped to 1000000'),
+        textDocument: {
+          kind: 'chunk',
+          fieldSizeBytes: size,
+          textOffset: size,
+          proceedings: '',
+          notice: expect.stringContaining('past the end'),
+        },
+      });
+      expect(result.structuredContent).not.toHaveProperty('textDocument.nextTextOffset');
+      expectBusinessParity(result);
+    },
+  );
+
+  it('distinguishes a missing field from a missing business in chunk mode', async () => {
+    const input = { ...selected, textOffset: 0 };
+    serveBusiness(businessRow);
+    const absent = await runToolContract(getBusinessTool, input);
+    expect(getBusinessTool.output.parse(absent.structuredContent).textDocument).toEqual({
+      kind: 'full',
+      unavailableTextFields: ['proceedings'],
+      references: [],
+    });
+    expectBusinessParity(absent);
+    serveBusiness(null);
+    const missing = await runToolContract(getBusinessTool, {
+      ...input,
+      textLength: Number.MAX_SAFE_INTEGER,
+    });
+    expect(missing.structuredContent).toMatchObject({
+      found: false,
+      notice: expect.stringContaining('clamped'),
+      effectiveFilters: { textLength: 1_000_000 },
+    });
+    expect(missing.structuredContent).not.toHaveProperty('textDocument');
+    expectBusinessParity(missing);
+  });
+
+  it('offers ranges on oversized single fields and returns large chunks without a size notice', async () => {
+    const source = 'x'.repeat(24_001);
+    serveBusiness({ ...businessRow, Proceedings: source });
+    const full = await runToolContract(getBusinessTool, selected);
+    expect(full.structuredContent).toMatchObject({
+      textDocument: {
+        kind: 'full',
+        proceedings: source,
+        notice: expect.stringContaining('textOffset'),
+      },
+    });
+    expectBusinessParity(full);
+    const chunk = await runToolContract(getBusinessTool, { ...selected, textLength: 1_000_000 });
+    expect(chunk.structuredContent).not.toHaveProperty('notice');
+    expect(chunk.structuredContent).not.toHaveProperty('textDocument.notice');
+    expectBusinessParity(chunk);
+  });
+
+  it('walks UTF-8 chunks one code point at a time on both surfaces', async () => {
+    const source = '\uFEFFa\r\n💡界é \uFEFF';
+    serveBusiness({ ...businessRow, Proceedings: source });
+    let offset = 0;
+    for (const part of source) {
+      const result = await runToolContract(getBusinessTool, {
+        ...selected,
+        textLength: 1,
+        textOffset: offset,
+      });
+      const doc = getBusinessTool.output.parse(result.structuredContent).textDocument;
+      expect(doc).toMatchObject({
+        kind: 'chunk',
+        field: 'proceedings',
+        fieldSizeBytes: 19,
+        textOffset: offset,
+        proceedings: part,
+        references: [],
+      });
+      const { strings } = expectBusinessParity(result);
+      expect(strings).toContain(
+        part === '\r' || part === '\n' ? part : `textDocument.proceedings: ${part}`,
+      );
+      offset += Buffer.byteLength(part);
+      if (offset === Buffer.byteLength(source)) expect(doc).not.toHaveProperty('nextTextOffset');
+      else expect(doc?.nextTextOffset).toBe(offset);
+    }
+  });
 
   it('returns every original text field and HTML reference without rewriting its bytes', async () => {
     const html =
@@ -1733,6 +2048,12 @@ describe('chparl_get_business', () => {
     { section: 'texts', offset: 0 },
     { section: 'subjects', textFields: ['description'] },
     { section: 'resolutions', textFields: ['description'] },
+    { section: 'bill_links', textLength: 1 },
+    { section: 'overview', textOffset: 0 },
+    { section: 'texts', textOffset: 0 },
+    { section: 'texts', textLength: 1, textFields: [] },
+    { section: 'texts', textLength: 1, textFields: ['description', 'description'] },
+    { section: 'texts', textOffset: 0, textFields: ['description'], limit: 1 },
   ] as const)('publishes incompatible-fields recovery for %o', async (input) => {
     const result = await runToolContract(getBusinessTool, { businessId: '20991234', ...input });
     expect(result.structuredContent).toMatchObject({
@@ -1746,6 +2067,7 @@ describe('chparl_get_business', () => {
     });
     expect(textContent(result)).toContain('incompatible_fields');
     expect(textContent(result)).toContain('relationship section for paging');
+    expect(textContent(result)).toContain('textOffset or textLength');
     expect(http.calls).toHaveLength(0);
   });
 
@@ -1841,6 +2163,10 @@ describe('chparl_get_business', () => {
     { businessId: '20991234', section: 'subjects', offset: -1 },
     { businessId: '20991234', section: 'subjects', offset: Number.MAX_SAFE_INTEGER + 1 },
     { businessId: '20991234', section: 'subjects', limit: 0 },
+    { ...selected, textLength: 0 },
+    { ...selected, textOffset: -1 },
+    { ...selected, textLength: 1.5 },
+    { ...selected, textOffset: Number.MAX_SAFE_INTEGER + 1 },
   ] as const)('rejects invalid retrieval arguments %o before HTTP', async (input) => {
     const result = await runToolContract(getBusinessTool, input);
     expect(result.structuredContent).toMatchObject({

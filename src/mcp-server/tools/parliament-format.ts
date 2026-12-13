@@ -12,12 +12,18 @@ import { utf8ByteLength } from '@/services/parliament/normalization.js';
  */
 export const WHOLE_RESULT_NOTICE_BYTES = 24_000;
 
+function needsJsonFence(value: string): boolean {
+  let opened = false;
+  for (let i = 0; i < value.length; i++) {
+    if (value.charCodeAt(i) < 32 || (opened && value[i] === '>')) return true;
+    if (value[i] === '<') opened = true;
+  }
+  return false;
+}
+
 /** Render a string whose JSON decoding preserves CR/LF, raw HTML, and control characters exactly. */
 export function renderOriginalString(value: string): string {
-  if (
-    Array.from(value).some((character) => character.charCodeAt(0) < 32) ||
-    /<[^>]*>/.test(value)
-  ) {
+  if (needsJsonFence(value)) {
     const encoded = JSON.stringify(value);
     let longest = 0;
     for (const match of encoded.matchAll(/`+/g)) longest = Math.max(longest, match[0].length);
@@ -26,7 +32,7 @@ export function renderOriginalString(value: string): string {
   }
   const target = URL.parse(value);
   if (target && (target.protocol === 'http:' || target.protocol === 'https:'))
-    return markdownLink(value, value);
+    return markdownLink(value, value.includes(' ') ? target.href : value);
   return escapeMarkdownInline(value);
 }
 

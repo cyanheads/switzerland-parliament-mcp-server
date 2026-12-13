@@ -5,8 +5,26 @@
 
 import { describe, expect, it } from 'vitest';
 import { businessTextReferences } from '@/services/parliament/business-text.js';
+import { expectLinearScan } from '../../helpers/linear-scan.js';
 
 describe('businessTextReferences', () => {
+  it('indexes only complete reference tags within the returned text', () => {
+    expect(businessTextReferences('<a href="bad" <img alt="A > B" src="/a"><a href="/b"')).toEqual([
+      { kind: 'image', originalUrl: '/a', label: 'A > B' },
+    ]);
+  });
+
+  it('scans original text in linear time', { timeout: 0 }, () => {
+    for (const makeInput of [
+      (n: number) => '<a '.repeat(n / 3),
+      (n: number) => `${'<img '.repeat(n / 5)}\ny`,
+      (n: number) => `<a href="${'  \r\n'.repeat(n / 4)}`,
+      (n: number) => `<a href="${'1'.repeat(n)}">`,
+    ]) {
+      expectLinearScan(makeInput, businessTextReferences);
+    }
+  });
+
   it.each([
     ['https://example.test/&num;chapter', 'https://example.test/#chapter'],
     ['https://example.test/&#35;chapter', 'https://example.test/#chapter'],

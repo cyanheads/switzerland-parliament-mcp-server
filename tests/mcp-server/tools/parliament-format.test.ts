@@ -8,6 +8,7 @@ import {
   formatParliamentResult,
   renderOriginalString,
 } from '@/mcp-server/tools/parliament-format.js';
+import { expectLinearScan } from '../../helpers/linear-scan.js';
 import { decodeParliamentMarkdown } from '../../helpers/parliament.js';
 
 describe('Parliament content rendering', () => {
@@ -17,11 +18,26 @@ describe('Parliament content rendering', () => {
     '<pd_text>原文 <a href="https://example.test/x">été</a></pd_text>',
     '<p>before `````` after</p>\r\n',
     ' leading and trailing ',
+    'before <unfinished',
+    'before > and < after',
+    '<>',
+    ' https://example.test/avis.pdf ',
+    'Bundesamt für Justiz',
     '',
   ])('reconstructs original string bytes from CommonMark (%j)', (value) => {
     const rendered = renderOriginalString(value);
     const decoded = decodeParliamentMarkdown(rendered);
     expect(decoded.strings.join('')).toBe(value);
+  });
+
+  it('keeps source whitespace in link text and navigates to the parsed web address', () => {
+    const value = ' https://example.test/avis.pdf ';
+    const rendered = renderOriginalString(value);
+    const decoded = decodeParliamentMarkdown(rendered);
+    expect(rendered).toContain('](<https://example.test/avis.pdf>)');
+    expect(decoded.strings).toEqual([value]);
+    expect(decoded.links).toEqual(['https://example.test/avis.pdf']);
+    expect(decodeParliamentMarkdown(renderOriginalString('Avis de droit')).links).toEqual([]);
   });
 
   it('renders nested optional arms, empty collections, links and images together', () => {
@@ -60,6 +76,12 @@ describe('Parliament content rendering', () => {
     expect(text).toContain('{}');
     expect(text).toContain('false');
     expect(text).not.toContain('missing');
+  });
+
+  it('renders partial markup in linear time', { timeout: 0 }, () => {
+    expectLinearScan((n) => '<'.repeat(n), renderOriginalString);
+    expectLinearScan((n) => `${'<'.repeat(n)}\ny`, renderOriginalString);
+    expectLinearScan((n) => '  \r\n'.repeat(n / 4), renderOriginalString);
   });
 
   it('preserves a large original HTML field with many distinct backtick runs', () => {

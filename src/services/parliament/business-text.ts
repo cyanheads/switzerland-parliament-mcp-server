@@ -12,6 +12,7 @@ import {
 } from './business-model.js';
 
 const encoder = new TextEncoder();
+const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 const OriginalTextSchema = z.object({
   description: z.string().optional().describe('Original Description text or HTML.'),
   initialSituation: z.string().optional().describe('Original InitialSituation text or HTML.'),
@@ -44,11 +45,23 @@ export const BusinessTextReferenceSchema = z
   })
   .describe('One reference present in returned original HTML.');
 
-/** Object schema keeps both presence-based full and outline arms advertised. */
+/** Object schema advertises the fields of all three document kinds. */
 export const BusinessTextDocumentSchema = OriginalTextSchema.extend({
   kind: z
-    .enum(['full', 'outline'])
-    .describe('Complete selected fields or an automatic field-size outline.'),
+    .enum(['full', 'outline', 'chunk'])
+    .describe('Complete fields, an automatic field-size outline, or one requested byte range.'),
+  field: BusinessTextFieldSchema.optional().describe('The field containing this chunk.'),
+  fieldSizeBytes: z.int().nonnegative().optional().describe('UTF-8 size of the entire field.'),
+  textOffset: z
+    .int()
+    .nonnegative()
+    .optional()
+    .describe('Actual UTF-8 start after advancing to a code point or the end of the field.'),
+  nextTextOffset: z
+    .int()
+    .nonnegative()
+    .optional()
+    .describe('Pass as textOffset for the next chunk. Absent at the end.'),
   sections: z
     .array(
       z
@@ -60,7 +73,10 @@ export const BusinessTextDocumentSchema = OriginalTextSchema.extend({
     )
     .optional()
     .describe('Populated fields sorted largest first, only on the outline arm.'),
-  notice: z.string().optional().describe('How to retrieve complete named fields from an outline.'),
+  notice: z
+    .string()
+    .optional()
+    .describe('Retrieval guidance for large fields or a past-end chunk.'),
   unavailableTextFields: z
     .array(BusinessTextFieldSchema.describe('Valid requested name without a published value.'))
     .optional()
@@ -68,8 +84,8 @@ export const BusinessTextDocumentSchema = OriginalTextSchema.extend({
   references: z
     .array(BusinessTextReferenceSchema)
     .optional()
-    .describe('References extracted only from the original text fields returned in full.'),
-}).describe('Original business text without shortening or translation.');
+    .describe('Complete link and image tags in the returned text only.'),
+}).describe('Original business text, field sizes or a caller-selected fragment.');
 
 /** Read HTML references without changing the original string or inventing relative URL bases. */
 export function businessTextReferences(
@@ -82,8 +98,21 @@ export function businessTextReferences(
     );
     return match ? (match[1] ?? match[2] ?? match[3]) : undefined;
   };
-  for (const match of text.matchAll(/<(a|img)\b(?:[^>"']|"[^"]*"|'[^']*')*>/gi)) {
-    const tag = match[0];
+  const opening = /<(a|img)\b/gi;
+  for (let match = opening.exec(text); match; match = opening.exec(text)) {
+    // Consume quoted attributes once, preserving literal angle brackets inside them.
+    let quote: string | undefined;
+    let end = opening.lastIndex;
+    for (; end < text.length; end++) {
+      const char = text[end];
+      if (quote) {
+        if (char === quote) quote = undefined;
+      } else if (char === '"' || char === "'") quote = char;
+      else if (char === '<' || char === '>') break;
+    }
+    opening.lastIndex = end;
+    if (text[end] !== '>') continue;
+    const tag = text.slice(match.index, end + 1);
     const kind = match[1]?.toLowerCase() === 'img' ? 'image' : 'link';
     const originalUrl = attribute(tag, kind === 'image' ? 'src' : 'href');
     if (originalUrl === undefined) continue;
@@ -98,6 +127,44 @@ export function businessTextReferences(
     });
   }
   return references;
+}
+
+/** Read one source field without ever decoding a partial UTF-8 code point. */
+export function businessTextChunk(
+  raw: RawBusiness,
+  field: z.infer<typeof BusinessTextFieldSchema>,
+  { textOffset, textLength }: { textOffset: number; textLength: number },
+): z.infer<typeof BusinessTextDocumentSchema> {
+  const value = raw[BUSINESS_TEXT_FIELDS[field]];
+  if (value == null) return businessTextDocument(raw, [field]);
+  const bytes = encoder.encode(value);
+  const continuation = (index: number) => ((bytes[index] ?? 0) & 0xc0) === 0x80;
+  let start = Math.min(textOffset, bytes.length);
+  while (continuation(start)) start++;
+  let end = Math.min(start + textLength, bytes.length);
+  if (end < bytes.length) {
+    const close = bytes.subarray(start, end).lastIndexOf(0x3e);
+    if (close !== -1) end = start + close + 1;
+    else {
+      while (continuation(end)) end--;
+      // A tiny request still delivers one complete code point.
+      if (end === start) {
+        end++;
+        while (continuation(end)) end++;
+      }
+    }
+  }
+  const chunk = decoder.decode(bytes.subarray(start, end));
+  return {
+    kind: 'chunk',
+    field,
+    fieldSizeBytes: bytes.length,
+    textOffset: start,
+    ...(end < bytes.length && { nextTextOffset: end }),
+    [field]: chunk,
+    references: businessTextReferences(chunk),
+    ...(start === bytes.length && { notice: 'This offset is at or past the end of the field.' }),
+  };
 }
 
 /** Return complete selected fields, or a field outline chosen after measuring the full tool result. */
