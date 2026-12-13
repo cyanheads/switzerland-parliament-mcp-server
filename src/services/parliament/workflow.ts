@@ -32,8 +32,7 @@ export function remainingWorkflowMs(workflow: WorkflowContext): number {
 
 /** Whether a stopped scope's operation finished before its stop time. */
 export type StopOutcome<T> =
-  | { readonly completed: true; readonly value: T }
-  | { readonly completed: false };
+  { readonly completed: true; readonly value: T } | { readonly completed: false };
 
 /**
  * Run part of a workflow in a scope whose signal also aborts at `stopAt` (a `performance.now()`
