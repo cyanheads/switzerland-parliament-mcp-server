@@ -37,7 +37,7 @@ Wrap the Swiss Federal Assembly's Curia Vista and Amtliches Bulletin data for pu
 - Offer `de`, `fr`, and `it` metadata rows. Always send the matching uppercase `Language` predicate. Do not expose `EN` as an English translation or `RM` as a Romansh translation: sampled rows copy other languages.
 - Preserve published strings, including HTML, `<pd_text>` markup, whitespace, line breaks, names, and decision labels. Return whole fields unless the caller explicitly requests a UTF-8 range of one business text.
 - Identify the source and download date on every result, including empty results and missing-identifier outcomes. Describe the server as an unofficial reproduction. The [Parliament's conditions](https://www.parlament.ch/de/%C3%BCber-das-parlament/fakten-und-zahlen/open-data-web-services) require credit, an identifiable download date, unchanged content, and no impression of an official publication. Rights remain with the Parliamentary Services or authors; the terms do not grant additional rights in free text.
-- No published rate limit was found. Make bounded requests, honor rate limits if returned, and never infer an unlimited allowance. No API key, upstream URL override, translation service, or domain environment variables are required.
+- No published rate limit was found. Make bounded requests, honor rate limits if returned, and never infer an unlimited allowance. No API key, upstream URL override, or translation service is required; the only domain environment variable is optional `CHPARL_CLAMP_LIMITS` (default `true`).
 - Release version is `0.2.4`. `createApp()` identity is `name` and `title`, both `switzerland-parliament-mcp-server`; do not add `websiteUrl` to the implementation plan.
 
 Publish/install identity is `@cyanheads/switzerland-parliament-mcp-server` (including both plugin launch arguments and server.json package identifier); registry identity is `io.github.cyanheads/switzerland-parliament-mcp-server`; display/machine identity is the bare repository name. Canonical author is `Casey Hand <casey@caseyjhand.com> (https://caseyjhand.com)`. Package description is “Search Swiss parliamentary business, votes, debates, members, and declared interests via MCP. STDIO or Streamable HTTP.” Copy that description to README tagline, bundle/plugin manifests, Docker and GitHub metadata. The registry description stays within 100 characters and omits the transport suffix.
@@ -54,7 +54,7 @@ Publish/install identity is `@cyanheads/switzerland-parliament-mcp-server` (incl
 
 ### Inputs and identifiers
 
-All schemas are JSON-Schema-serializable objects, with descriptions on every field. Multi-mode tools use a flat object plus a discriminator and explicit incompatible-field checks, preserving compatibility with clients that flatten root unions. Optional blank strings and empty arrays mean unset; required identifiers cannot be blank. Input normalization applies only to inputs, never to upstream content.
+All schemas are JSON-Schema-serializable objects, with descriptions on every field. Multi-mode tools use a flat object plus a discriminator and explicit incompatible-field checks, preserving compatibility with clients that flatten root unions. Optional blank strings and empty arrays mean unset; required identifiers cannot be blank. Input normalization applies only to inputs, never to upstream content. Regex-validated inputs (`businessId`, numeric IDs, Bulletin `sessionId`, `council`, `asOf`) supply plain-language validation messages instead of raw regex patterns and abort before range or calendar refinements when the format fails.
 
 On mixed-mode tools, keep limit and offset optional through schema parsing. First reject explicitly supplied paging in a non-paged section/mode, then resolve defaults only for the selected paged branch. Do not let schema defaults turn omitted paging into an incompatible-field error on overview, texts, groups, or exact transcript calls.
 
@@ -65,10 +65,10 @@ On mixed-mode tools, keep limit and offset optional through schema parsing. Firs
 | Person identifier | `PersonNumber`, positive Int32 represented as a decimal string. The source publishes `Person.ID` equal to `PersonNumber` on every row, but resolve Person and MemberCouncil through their `PersonNumber` fields. `PersonIdCode` and history-row keys are different identifiers. `BusinessRole.MemberCouncilNumber` carries the same value. |
 | Vote and reference IDs | Positive decimal strings within their metadata integer ranges. Convert to a numeric OData literal only after validation. No guessed IDs from names. |
 | Transcript and subject IDs | Positive decimal strings in signed Int64 range, preserved as strings throughout; OData filter literals append `L`. Never pass through JavaScript `Number`. |
-| Council | Canonical `N` or `S`. Accept case-insensitive `NR`, `CN`, `SR`, `CE`, `CS`, German, French, and Italian council names, and `Staenderat`. |
+| Council | Canonical `N` or `S`. Accept case-insensitive `NR`, `CN`, `SR`, `CE`, `CS`, German, French, and Italian council names, `Staenderat`, and unaccented `Conseil des Etats`. |
 | Free text | Trim the caller's query; preserve internal punctuation and diacritics. `query` uses source substring matching. Member names can match across fields word by word. Escape OData apostrophes by doubling them, then encode query parameters with `URLSearchParams`. Never accept a filter expression or URL. |
 | Dates | Calendar-valid ISO `YYYY-MM-DD`. Bounds are inclusive days. Reject reversed ranges and incomplete ranges where a closed range is required. Do not silently add an unstated date restriction. |
-| List workload | `limit` is a positive integer, schema ceiling 10,000. Apply the per-tool effective cap below, with an enrichment notice when clamped. `offset` is a nonnegative integer within safe integer range. No invented offset ceiling. |
+| List workload | `limit` is a positive integer (`type: "integer"`, `minimum: 1`). When `CHPARL_CLAMP_LIMITS` is enabled (default), `tools/list` omits `maximum`, and values above a call's cap clamp pre-I/O with an enrichment notice on both surfaces, a `ctx.log.info` record, and the `chparl.limit.clamped` OTel counter (`mcp.tool.name`). When `CHPARL_CLAMP_LIMITS=false`, `tools/list` advertises `maximum: 1000`, and values above a call's cap fail pre-I/O (`InvalidParams` above 1,000 at input validation, `ValidationError` above 100/300 on lower-cap routes) naming the cap. `offset` is a nonnegative integer within safe integer range. No invented offset ceiling. |
 | Cursor | Opaque versioned base64url JSON created by this server, containing the normalized filter fingerprint, language, order, route, and last business ID. Validate all decoded fields. It cannot carry an upstream URL or arbitrary query syntax. A filter change invalidates it. |
 
 ### Common output and enrichment
@@ -118,7 +118,7 @@ OData date wrappers are parsed once at the network edge into ISO dates/instants 
 | `role` | optional enum, requires `personNumber` | `author`, `cosignatory`, `spokesperson`, `opponent`, `successor` map to `BusinessRole.Role` 7, 3, 2, 1, 4; omitted means every role |
 | `tagId` | optional decimal string | One whole element of the pipe-delimited `Business.Tags`, so `12` does not match `1216`; ids come from `chparl_list_reference` topic `tags`. Without `committeeId` or `personNumber`, requires `submittedFrom` and `submittedTo` spanning at most 366 inclusive days |
 | `submittedFrom`, `submittedTo` | optional ISO days | `SubmissionDate` bounds; an individually supplied bound is allowed |
-| `limit`, `cursor` | 20 / maximum 100; optional cursor | Newest canonical business ID first |
+| `limit`, `cursor` | 20 / maximum 1000 (100 with `author`, `committeeId`, or `personNumber`, which hydrate summaries in 50-ID batches inside the 45-second deadline); optional cursor | Newest canonical business ID first |
 
 Output: `businesses: BusinessSummary[]`. A summary contains required `businessId`, `metadataLanguage`, and `sourceUrl`; optional `shortNumber`, `title`, `typeId`, `typeName`, `typeAbbreviation`, `statusId`, `statusText`, `statusDate`, `submissionDate`, `submittedBy`, `submissionCouncilId`, `submissionCouncilName`, `submissionSessionId`, and `modifiedAt`. Map directly from the corresponding Business fields. Lists exclude all large text fields.
 
@@ -148,7 +148,7 @@ Empty notice: “No parliamentary business matched these filters. Use chparl_lis
 | `section` | `overview` default; `texts`, `status_history`, `bills`, `related_business`, `preconsultations`, `subjects`, `resolutions`, `bill_links`, `publications`, `roles` | One readable unit; no implicit retrieval of every relationship |
 | `textFields` | optional array of enum field names | Selects whole fields in `texts` unless a range is requested |
 | `textOffset`, `textLength` | nonnegative and positive safe integers, respectively | Either requests a chunk of exactly one field in `texts`. Default offset 0, length 24,000 UTF-8 bytes, clamped to 1,000,000 with notice |
-| `limit`, `offset` | 20 / maximum 100; 0 | Allowed for relationship sections; stable sort below |
+| `limit`, `offset` | 20 / maximum 1000; 0 | Allowed for relationship sections; stable sort below |
 
 Output is `{found, guidance?, business?, section, textDocument?, statusHistory?, bills?, relatedBusiness?, preconsultations?, subjects?, resolutions?, billLinks?, publications?, roles?, provenance}`. Each relationship array has its own row schema holding exactly the fields its section emits, listed below, rather than one superset of every section's fields: the advertised schema stays accurate per section. The output parse drops any field a row omits, so a test derives each row's fields from its section mapping. A found response always carries BusinessSummary. Missing business returns only `found:false`, `section`, provenance, and: “No business matched this identifier. Use chparl_search_business to discover a businessId, or chparl_list_reference with topic identifiers.”
 
@@ -189,7 +189,7 @@ Relationship empties say: “This business has no published records in this sect
 | `personNumber` | members only, required without voteId | Exact member filter independent of current parliamentary affiliation |
 | `groupCode` | members with `voteId` only | Trim and uppercase the code on the vote. Literal `-` is a published group code |
 | `decisionCode` | members only | Match any signed Int32 decision on a selected vote or in member history |
-| `limit`, `offset` | votes: 10/max 50; members: 25/max 100; offset 0 | Paging applies only to the selected collection; groups returns its complete small aggregate |
+| `limit`, `offset` | votes: 10/max 1000; members: 25/max 1000; offset 0 | Paging applies only to the selected collection; groups returns its complete small aggregate |
 
 Output: `{found, guidance?, mode, coverage, business?, vote?, votes?, members?, decisionCounts?, groups?, provenance}`. `coverage` is always `{council:"N",memberRollCallsSince:"2003-winter-session"}`. A VoteSummary contains `voteId`, `metadataLanguage`, `sourceUrl`, and optional business ID/short number/title, bill number/title, registration number, legislative period, session ID/name, subject, meaningYes, meaningNo, end time. Order votes by `ID desc`. Do not enrich every listed vote with an extra roll-call fetch; counts are obtained by selecting a vote in groups mode.
 
@@ -223,7 +223,7 @@ If a found Vote has no Voting rows, return an empty collection and a notice that
 | `dateFrom`, `dateTo` | optional ISO days | `MeetingDate` string comparisons in `yyyymmdd`; individual bounds can narrow any existing scope |
 | `query` | optional string | `substringof(query,Text)`; requires businessId, subjectId, sessionId, or both date bounds spanning at most 31 inclusive days |
 | `includeText` | optional boolean | Include full original Text; resolve omission to true for transcriptId, false for searches. Explicit false always wins; do not apply z.boolean().default(false) before resolving the mode. Echo the resolved value. |
-| `limit`, `offset` | metadata: 20/max 100; with text: 3/max 10; offset 0 | For an exact transcript ID, paging is incompatible |
+| `limit`, `offset` | metadata: 20/max 1000; with text: 3/max 300; offset 0 | For an exact transcript ID, paging is incompatible |
 
 Output: `{found?, scopeFound?, guidance?, transcripts, subjectBusinesses?, provenance}`. A passage includes required `transcriptId`, `metadataLanguage`, `sourceUrl`; optional subject ID, personNumber, speaker name/function, Type (1 speech, 2 vote announcement, 3 heading or procedural note), council ID/name/abbreviation, meeting day, session ID, `sortOrder` (speaking order within the passage's debate subject, from 1), start/end times, original `languageOfText`, vote ID/business number/short number, and `textSizeBytes`. With includeText add original `text` and link/image references; otherwise omit the text and retain its byte size so the caller can select a passage. Exact-ID mode returns zero or one passage with `found`; its miss guidance names `chparl_search_transcripts` with a subject, business, or session filter. Search mode does not carry `found`; business-scoped searches carry `scopeFound` to distinguish a missing business from a found business with no subjects/passages. A missing business returns `scopeFound:false`, empty transcripts, and: “No business matched this identifier. Use chparl_search_business to discover a valid businessId.” Other searches omit scopeFound.
 
@@ -257,13 +257,13 @@ Require at least one of business, subject, speaker, session, date bound, or exac
 | Parameter | Type/default | Maps to / semantics |
 |:----------|:-------------|:--------------------|
 | `language` | language / `de` | Metadata row |
-| `query` | optional string | Each distinct whitespace-delimited word must occur in FirstName, LastName, or OfficialName, using the source’s case- and accent-insensitive substring matching. Applies upstream to member affiliation, current and historical roster, and declaration queries. When the expanded URL exceeds 2,048 bytes, use the whole query as one substring and disclose that mode. An over-budget literal request fails as `request_too_long` |
+| `query` | optional string | Each distinct whitespace-delimited word must occur in FirstName, LastName, or OfficialName, using the source’s case- and accent-insensitive substring matching. Applies upstream to member affiliation, current and historical roster, and declaration queries. When the expanded URL exceeds 2,048 bytes (measured at `$top=1000` and `MAX_SOURCE_SKIP` so continuations keep the same matching rule), use the whole query as one substring and disclose that mode. An over-budget literal request fails as `request_too_long` |
 | `membership` | `current` default; `former`, `all` | MemberCouncil.Active true, false, or omitted; echo the default. With `committeeId`, only `current`. Current records include the Federal Council (`councilId` 99) and the Federal Chancellor (98) beside the parliamentarians |
 | `committeeId` | optional decimal string | `MemberCommittee.CommitteeNumber`, the `committees` reference id; switches the source to that committee's memberships |
 | `asOf` | optional day, requires `committeeId` | `YYYY-MM-DD`, or `YYYY-MM-DDTHH:MM:SS[.fff][±HH:MM]` without `Z` (at most 29 characters), read as its written day; switches the roster to `MemberCommitteeHistory` on that day |
 | `interest` | optional string | `substringof` on `PersonInterest.InterestName`; switches the result unit to declarations. Incompatible with `committeeId` and `asOf` |
 | `council`, `cantonId`, `partyId`, `groupId` | optional | MemberCouncil Council, Canton, Party, ParlGroupNumber; with `committeeId`, the same fields through `MembersCouncil/`; with `asOf`, the affiliation recorded on the history row; with `interest`, through `Persons/MembersCouncil/` |
-| `limit`, `offset` | 20/max 100; 0 | `LastName asc,FirstName asc,ID asc`; interest searches `LastName,FirstName,PersonNumber,SortOrder,ID`; `asOf` rosters `LastName,FirstName,ID` |
+| `limit`, `offset` | 20/max 1000; 0 | `LastName asc,FirstName asc,ID asc`; interest searches `LastName,FirstName,PersonNumber,SortOrder,ID`; `asOf` rosters `LastName,FirstName,ID` |
 
 Output `committeeFound?`, `guidance?`, `members:[{memberCouncilId,personNumber,metadataLanguage,sourceUrl,firstName?,lastName?,officialName?,active?,councilId?,councilName?,councilAbbreviation?,cantonId?,cantonName?,cantonAbbreviation?,partyId?,partyName?,partyAbbreviation?,groupId?,groupName?,groupAbbreviation?,joinedDate?,leftDate?,committeeFunctionId?,committeeFunctionName?,committeeJoinedDate?,committeeLeftDate?,interest?}]`. The result unit is MemberCouncil records; affiliations are those represented by the record. Full historical terms are a get_member section. Do not add private contact details, household information, or unrelated personal biography fields.
 
@@ -288,7 +288,7 @@ Zero-hit notice: “No member records matched these filters. Try chparl_search_m
 | `personNumber` | required decimal string | Exact Person.PersonNumber; MemberCouncil, histories and interests use PersonNumber too |
 | `language` | language / `de` | Metadata labels |
 | `section` | `overview` default; `council_terms`, `committees`, `committee_history`, `interests` | One profile component |
-| `limit`, `offset` | 20/max 100; 0 | Relationship sections only; a page holds `min(limit, 100)` rows whatever their size |
+| `limit`, `offset` | 20/max 1000; 0 | Relationship sections only; a page holds `min(limit, 1000)` rows whatever their size |
 
 Output `{found,guidance?,person?,section,memberships?,councilTerms?,committees?,committeeHistory?,interests?,provenance}`. Person has `personNumber`, source Person `id`, metadata language, source URL, optional first/last/official name and native language. Missing identifier returns `found:false` with: “No person matched this personNumber. Use chparl_search_members with membership all to discover a valid personNumber.”
 
@@ -309,7 +309,7 @@ For empty `interests`, explain that declarations can disappear when members leav
 | `query` | optional string | `committees`, `parties`, and `groups` only: `substringof` on `CommitteeName`/`Abbreviation1`, `PartyName`/`PartyAbbreviation`, or `ParlGroupName`/`ParlGroupAbbreviation`; case- and accent-insensitive, in the selected metadata language, whose abbreviations differ (`WAK-N` is `CER-N` in `fr`). Blank means unset |
 | `onDate` | optional ISO day | Sessions under way on a day, including endpoints (`StartDate le` day-end and `EndDate ge` day-start). Exclusive with either containment bound. Echo it in effective filters and name it in zero-hit and past-end notices. |
 | `dateFrom`, `dateTo` | optional ISO days | Sessions only: StartDate lower bound, EndDate upper bound; a session matches only when it lies wholly inside the window; no implicit current-session selection |
-| `limit`, `offset` | 50/max 100; 0 | Live and static lists use the same pagination contract |
+| `limit`, `offset` | 50/max 1000; 0 | Live and static lists use the same pagination contract |
 
 Output `{topic,items,provenance}` with a typed ReferenceItem object: required `id`, optional `label`, `abbreviation`, `code`, `description`, `startDate`, `endDate`, `active`, `councilId`, `legislativePeriod`, and `era`. Reference name fields are nullable in the official metadata; omit missing labels rather than substituting a code or another language. Existing empty labels remain empty strings. Committee abbreviations use the published `Abbreviation1` field. No arbitrary raw object proxy.
 
@@ -357,7 +357,11 @@ All live tools declare service-thrown `upstream_rate_limited` / RateLimited / re
 
 ## Config
 
-No server-specific environment variables. The upstream origin and service path are constants. Framework variables select STDIO/HTTP, transport auth, telemetry, and logging. Do not add domain knobs for timeouts, limits, alternate hosts, translation, or caches.
+No credentials or API keys are required. The upstream origin and service path are constants, and framework variables select STDIO/HTTP, transport auth, telemetry, and logging. Do not add domain knobs for timeouts, alternate hosts, translation, or caches.
+
+One optional server-specific environment variable is parsed lazily by `getServerConfig()` in `src/config/server-config.ts` (called in `setup()` so invalid values fail startup with `ConfigurationError`) and consumed by `src/mcp-server/tools/page-limit.ts`:
+
+- `CHPARL_CLAMP_LIMITS` (boolean, default `true`): Controls how over-cap `limit` requests behave. With clamping on (default), `tools/list` omits `maximum`, and requests above a call's cap (`1000`, `300` for full-text transcripts, or `100` for hydrated business searches) clamp pre-I/O with a disclosure notice on both surfaces, a `ctx.log.info` record, and the `chparl.limit.clamped` OpenTelemetry counter (`mcp.tool.name`). With `CHPARL_CLAMP_LIMITS=false`, `tools/list` advertises `maximum: 1000` and over-cap requests fail pre-I/O (`InvalidParams` above `1000`, `ValidationError` above `100` or `300` on lower-cap routes) naming the cap. The off-switch exists so callers or deployments that rely on strict schema-level rejection can opt back into hard failure without reverting default-ON clamping for agents that request large pages. It is declared in `server.json`, `manifest.json` (`user_config`), `.claude-plugin/plugin.json` (`userConfig`), and `.codex-plugin/mcp.json` (`env_vars`).
 
 ## Server Instructions
 
@@ -410,13 +414,13 @@ For every row below measure elapsed time and the serialized **complete MCP resul
 
 | Tool | Maximum workload to exercise |
 |:-----|:-----------------------------|
-| search_business | 100 distinct direct results; committee route with 100 candidate roles, duplicates at a page boundary, sentinel and next cursor; one conjunction of supported filters |
-| get_business | 100 rows for each relationship using full-sized synthetic fixtures when live entities are smaller; overview with all optional metadata; automatic texts full/outline and explicit largest complete HTML field; short-number ambiguity via fake network only |
-| get_votes | 50 vote summaries; 100 member rows per page and complete continuation through a known 200-row roll call; group aggregation over all 200 published rows, comparing summed groups/decisions against the member enumeration |
-| search_transcripts | 100 metadata passages; 10 full original passages; exact largest measured passage; complete business subject join up to 20 subjects via fixtures and a live multi-subject business; >20 narrowing path via fixtures; bounded text query and no-hit closed date range; `subjectBusinesses` on a session text search and on a speaker page with many distinct subjects |
-| search_members | 100 current/former/all records across continuations; name plus council/canton/party/group filters; a 25-membership committee roster walked to past end, each narrowing filter on it, a sub-committee, a committee without members, and an unknown committeeId |
-| get_member | 100 rows per relationship using full-sized synthetic fixtures when live profiles are smaller; live multiple council terms, committees and paid/unknown interests; original names/labels preserved |
-| list_reference | 100 rows and continuation on a long topic; each topic once; static status/language/coverage attribution; no-hit session dates |
+| search_business | 1000 distinct direct results; committee route with 100 candidate roles, duplicates at a page boundary, sentinel and next cursor; one conjunction of supported filters |
+| get_business | 1000 rows for each relationship using full-sized synthetic fixtures when live entities are smaller; overview with all optional metadata; automatic texts full/outline and explicit largest complete HTML field; short-number ambiguity via fake network only |
+| get_votes | 1000 vote summaries; 1000 member rows per page and complete continuation through a known 200-row roll call; group aggregation over all 200 published rows, comparing summed groups/decisions against the member enumeration |
+| search_transcripts | 1000 metadata passages; 300 full original passages; exact largest measured passage; complete business subject join up to 20 subjects via fixtures and a live multi-subject business; >20 narrowing path via fixtures; bounded text query and no-hit closed date range; `subjectBusinesses` on a session text search and on a speaker page with many distinct subjects |
+| search_members | 1000 current/former/all records across continuations; name plus council/canton/party/group filters; a 25-membership committee roster walked to past end, each narrowing filter on it, a sub-committee, a committee without members, and an unknown committeeId |
+| get_member | 1000 rows per relationship using full-sized synthetic fixtures when live profiles are smaller; live multiple council terms, committees and paid/unknown interests; original names/labels preserved |
+| list_reference | 1000 rows and continuation on a long topic; each topic once; static status/language/coverage attribution; no-hit session dates |
 
 Raw measurements from 2026-10-25 support these defaults: one business's scalar payload was about 22 KB, with a proceedings field about 16.4 KB; a 100-passage debate page was about 295 KB raw (about 179 KB after a candidate field projection), and its largest original Text was about 20.7 KB. One 200-member roll call was about 262 KB raw, or 87.7 KB with a selected member-field projection. These are observed examples, not corpus maxima. Full MCP field tests must confirm whether smaller defaults are needed; such changes belong in this contract before release.
 
@@ -433,6 +437,7 @@ Raw measurements from 2026-10-25 support these defaults: one business's scalar p
 - **Vote listing and roll-call detail have different costs.** Fetching 200 member records for every listed vote creates a large N+1 response. Vote selection makes that cost deliberate; complete totals require the full selected roll call, while member pages label their own scope.
 - **Voting history uses the source's own row metadata.** Voting publishes vote, business, session, and time fields directly, avoiding per-row hydration. Selected-vote pages carry that context once in the vote header to avoid repeating it per member. Canton identifiers use a checked-in canonical dictionary while preserving the raw identifier; aggregate labels retain every distinct published string rather than choosing one as authoritative.
 - **Page size is the caller's `limit`, never a server-side byte budget.** A byte cut returned 9 to 22 rows for `limit: 100`, broke counting from a single page, and duplicated a control the caller already has. Single-record size notices remain, since an indivisible record has no smaller page.
+- **Per-call caps match upstream and hydration limits, with default-ON clamping and `CHPARL_CLAMP_LIMITS=false`.** Direct OData collections cap at the source's 1,000-row page ceiling; full-text transcripts cap at 300 to keep pages near 1 MB; hydrated business searches (`author`, `committeeId`, `personNumber`) stay at 100 because they hydrate summaries in 50-ID batches inside the 45-second deadline. Clamping is on by default (with disclosure notice, `ctx.log.info`, and `chparl.limit.clamped` counter) so over-cap calls still answer, while `CHPARL_CLAMP_LIMITS=false` restores strict `maximum: 1000` schema advertising and pre-I/O rejection.
 - **Metadata language and text language are separate facts.** No translation or fallback silently changes labels or transcripts; missing and copied language coverage stays visible.
 - **Reference statuses are a documented snapshot.** The API's BusinessStatus entity is a history table, not a dictionary. The official legacy/current tables supply reference labels without an unbounded history scan; unknown live codes remain accepted.
 

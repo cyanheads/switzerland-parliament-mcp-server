@@ -7,7 +7,7 @@
 
 <div align="center">
 
-[![Version](https://img.shields.io/badge/Version-0.2.4-blue.svg?style=flat-square)](./CHANGELOG.md) [![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![Docker](https://img.shields.io/badge/Docker-ghcr.io-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/users/cyanheads/packages/container/package/switzerland-parliament-mcp-server) [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-^2.5.0-green.svg?style=flat-square)](https://modelcontextprotocol.io/) [![npm](https://img.shields.io/npm/v/@cyanheads/switzerland-parliament-mcp-server?style=flat-square&logo=npm&logoColor=white)](https://www.npmjs.com/package/@cyanheads/switzerland-parliament-mcp-server) [![TypeScript](https://img.shields.io/badge/TypeScript-^7.0.2-3178C6.svg?style=flat-square)](https://www.typescriptlang.org/) [![Bun](https://img.shields.io/badge/Bun-v1.4.4%2B-blueviolet.svg?style=flat-square)](https://bun.sh/)
+[![Version](https://img.shields.io/badge/Version-0.2.4-blue.svg?style=flat-square)](./CHANGELOG.md) [![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![Docker](https://img.shields.io/badge/Docker-ghcr.io-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/users/cyanheads/packages/container/package/switzerland-parliament-mcp-server) [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-^2.5.0-green.svg?style=flat-square)](https://modelcontextprotocol.io/) [![npm](https://img.shields.io/npm/v/@cyanheads/switzerland-parliament-mcp-server?style=flat-square&logo=npm&logoColor=white)](https://www.npmjs.com/package/@cyanheads/switzerland-parliament-mcp-server) [![TypeScript](https://img.shields.io/badge/TypeScript-^7.1.2-3178C6.svg?style=flat-square)](https://www.typescriptlang.org/) [![Bun](https://img.shields.io/badge/Bun-v1.4.4%2B-blueviolet.svg?style=flat-square)](https://bun.sh/)
 
 </div>
 
@@ -51,7 +51,7 @@ Results credit **Parlamentsdienste der Bundesversammlung, Bern**, with source UR
 
 ### `chparl_search_business` <sub>tool</sub>
 
-- `query` (title substring), `author` (published submitter label, not every co-signatory), `typeId`, `statusId`, `sessionId` (submission session), `committeeId`, `personNumber`, `role`, `tagId`, and inclusive `submittedFrom` / `submittedTo`. Newest business IDs first, default 20/max 100. Text too long for the source's 2,048-byte URL-encoded query string fails as `request_too_long` instead of being sent
+- `query` (title substring), `author` (published submitter label, not every co-signatory), `typeId`, `statusId`, `sessionId` (submission session), `committeeId`, `personNumber`, `role`, `tagId`, and inclusive `submittedFrom` / `submittedTo`. Newest business IDs first, default 20/max 1000 (max 100 with `author`, `committeeId`, or `personNumber`, which hydrate summaries in 50-ID batches within the 45-second deadline). Text too long for the source's 2,048-byte URL-encoded query string fails as `request_too_long` instead of being sent
 - `personNumber` lists the business where that member holds a published role, former members and co-signatures included, and cannot combine with `committeeId`. `role` (`author`, `cosignatory`, `spokesperson`, `opponent`, `successor`) narrows it to one role and requires `personNumber`. `tagId` (a `chparl_list_reference` topic `tags` id) matches one whole element of a business's tags; without `committeeId` or `personNumber` it needs `submittedFrom` and `submittedTo` at most 366 days apart, or fails as `tag_scope_required`
 - Continue with `nextCursor` and unchanged filters; a cursor from other filters fails as `invalid_cursor`. `totalCount` is reported without author or committee filters, and with `personNumber` plus `role`; a `tagId` search without `committeeId` or `personNumber` reports it on the first page only. Author searches use an extra matching row to establish continuation and search newest first within a time limit, so an author page can be short or empty with `hasMore: true`; its notice names the lowest business ID searched and `nextCursor` continues below it; committee searches, and `personNumber` searches without `role`, page role rows, so pages can be short
 
@@ -62,7 +62,7 @@ Results credit **Parlamentsdienste der Bundesversammlung, Bern**, with source UR
 - Canonical eight-digit `businessId` or an exact published short number such as `99.1234`. A short number matching several businesses fails as `ambiguous_business_number`, and a miss returns `found: false`
 - `overview` (default) returns metadata and `availableTextFields` with UTF-8 sizes. `texts` returns whole fields (`full`) or an `outline` for several large fields. Explicit `textFields` selections return whole by default
 - For a `chunk`, pass exactly one name in `textFields` and set `textOffset` (default 0) or `textLength` (default 24,000, max 1,000,000). Both count UTF-8 bytes. Follow `nextTextOffset` until absent. A chunk can split an HTML tag or exceed a tiny window to fit one character. Each call fetches the field again
-- `status_history`, `bills`, `related_business`, `preconsultations`, `subjects`, `resolutions`, `bill_links`, `publications`, and `roles` page independently, default 20/max 100 with `nextOffset`. `subjects` rows carry the `meetingDate`, `councilName`, `sessionId`, and `sessionName` of their meeting, and their IDs narrow `chparl_search_transcripts`; linked bills are parliamentary records, not enacted law
+- `status_history`, `bills`, `related_business`, `preconsultations`, `subjects`, `resolutions`, `bill_links`, `publications`, and `roles` page independently, default 20/max 1000 with `nextOffset`. `subjects` rows carry the `meetingDate`, `councilName`, `sessionId`, and `sessionName` of their meeting, and their IDs narrow `chparl_search_transcripts`; linked bills are parliamentary records, not enacted law
 - `bill_links` lists committee documents and referendum links by `billNumber`, including bill 0. The same URL can apply to several bills. The server returns the links without fetching documents or referendum results
 - `roles` lists every published role row, including authors and co-signatories. Each row has its GUID and source URL, role code and label when available, and any published member, committee, group, canton, or external actor identifiers and names. A member's historical group appears as `memberGroupAtSubmission` when the records identify one group on the submission day. A group acting directly has its own `groupId` and `groupName`
 - `resolutions` rows are each council's and committee's recorded decisions per bill, with Parliament's procedural notes and rows continuing the one before, as published; `billNumber` joins the `bills` rows and a roll call's `billNumber`. `publications` rows are the Federal Gazette (BBl/FF) and Official Compilation (AS) citations of drafts, opinions, and adopted texts, with `referendumDeadline`. Each citation belongs to its language edition, no text is returned, year, volume, and page stay strings as published (placeholders such as `"null"` and 1900-01-01 included), and Official Compilation coverage is partial
@@ -71,7 +71,7 @@ Results credit **Parlamentsdienste der Bundesversammlung, Bern**, with source UR
 
 ### `chparl_get_votes` <sub>tool</sub>
 
-- `mode: "votes"` with `businessId`, `sessionId`, or both lists roll calls (default 10/max 50). A returned `voteId` feeds `mode: "members"` (default 25/max 100, optional `personNumber`) or `mode: "groups"` (unpaged). Paged modes continue with `nextOffset`
+- `mode: "votes"` with `businessId`, `sessionId`, or both lists roll calls (default 10/max 1000). A returned `voteId` feeds `mode: "members"` (default 25/max 1000, optional `personNumber`) or `mode: "groups"` (unpaged). Paged modes continue with `nextOffset`
 - `mode: "members"` with `personNumber` and no `voteId` pages that member's voting history, optionally narrowed by `businessId` and `sessionId`. Each history row carries its published vote, business, session, and time fields plus `billTitle`, `registrationNumber`, `subject`, `meaningYes`, and `meaningNo`; a Bulletin vote passage's `voteId` is the `registrationNumber`. Selected-vote pages carry that context once in `vote`. `cantonId` uses the canton reference's numbering; `votingCantonId` preserves the source Voting identifier
 - In `members` mode, `decisionCode` filters a selected vote or a member’s history before paging. With `voteId`, add `groupCode` from the roll call to narrow by group. For example, `{"mode":"members","voteId":"31404","groupCode":"V","decisionCode":2}` lists the group’s no votes. The literal code `-` is distinct from a missing group
 - `members` counts carry `decisionCounts.scope: "page"`. `groups` reads every published member row and returns `scope: "vote"`, `complete: true`, and per-group totals by the affiliation recorded on the vote. Count buckets retain every distinct published label in `decisionTexts`. Decision codes: 1 yes, 2 no, 3 abstention, 4 present, 5 did not participate, 6 excused under Art. 57 para. 4, 7 president does not vote, 8 resigned
@@ -83,20 +83,20 @@ Results credit **Parlamentsdienste der Bundesversammlung, Bern**, with source UR
 ### `chparl_search_transcripts` <sub>tool</sub>
 
 - Both councils from the **1999 winter session**. Scope with `businessId` or `subjectId` (exclusive), `personNumber`, `sessionId`, or a date bound. `council` and `type` (1 speech, 2 vote announcement, 3 heading or procedural note) only narrow. `query` (original-text substring) requires `businessId`, `subjectId`, `sessionId`, or both dates spanning at most **31 calendar days**. Text too long for the source's 2,048-byte URL-encoded query string fails as `request_too_long`
-- Metadata with `textSizeBytes` by default (20/max 100); `includeText: true` returns whole passages (3/max 10); an exact `transcriptId` defaults to full text. Searches run in debate order, oldest first: meeting day, sitting, debate subject, then `sortOrder` within the subject. Continue with `nextOffset`
+- Metadata with `textSizeBytes` by default (20/max 1000); `includeText: true` returns whole passages (3/max 300); an exact `transcriptId` defaults to full text. Searches run in debate order, oldest first: meeting day, sitting, debate subject, then `sortOrder` within the subject. Continue with `nextOffset`
 - Check the meeting’s `publicationStatus` before quoting a passage. A page containing a `draft` carries a notice. Passage `modifiedAt` has millisecond precision and no inferred timezone. Either field can be absent, including on metadata-only reads
 - Copy the `sessionId` from a passage exactly, including leading zeroes such as `"0061"`. A business search covers up to 20 debate subjects. A larger business can narrow by `council`, a session ID without leading zeroes, `dateFrom`, or `dateTo`. If more than 20 subjects remain, `business_scope_too_broad` directs you to page `chparl_get_business` section `subjects` and pass one `subjectId`. An exact-ID miss returns `found: false`. An unknown business returns `scopeFound: false`
 - In query results with text omitted, `match.excerpt` shows up to 160 characters around the first visible match, and `match.count` counts non-overlapping visible matches. A source match confined to markup can have no preview. Passage times with a published offset use whole seconds and retain that offset. Timezone-free fallbacks keep their original precision
 - A vote announcement preserves its published `voteId` string, which identifies the registration. A valid numeric registration also appears as `registrationNumber`. For a Nationalrat announcement with a unique roll call in the same session and metadata language, pass `rollCallVoteId` to `chparl_get_votes` in `members` or `groups` mode. An unavailable lookup adds a notice
 - `subjectBusinesses` maps each delivered passage's `subjectId` to the businesses published for that debate subject, whose `businessId` feeds `chparl_get_business` and `chparl_get_votes`. A passage's own `businessId` comes only from vote announcements. When that lookup fails for any upstream reason or outlasts its 10-second bound, the field is omitted with a notice and the passages are unchanged
-- Both transcript and member search accept the council names in German, French, and Italian, plus `Staenderat`, `N`/`NR`/`CN`, and `S`/`SR`/`CE`/`CS`, case-insensitively
+- Both transcript and member search accept the council names in German, French, and Italian, plus `Staenderat`, `Conseil des Etats` (unaccented), `N`/`NR`/`CN`, and `S`/`SR`/`CE`/`CS`, case-insensitively
 
 ---
 
 ### `chparl_search_members` <sub>tool</sub>
 
 - `query` matches each whitespace-separated word against first, last, or official name in any order, ignoring case and accents. If that filter exceeds the source's 2,048-byte URL-encoded query string, the tool tries the whole query as one substring and reports the fallback in a notice. A request that still exceeds the limit fails as `request_too_long`
-- Filters include `membership` (`current` default, `former`, `all`), `council`, `cantonId`, `partyId`, `groupId`, `committeeId`, `asOf`, and `interest`. Default 20/max 100, `nextOffset`
+- Filters include `membership` (`current` default, `former`, `all`), `council`, `cantonId`, `partyId`, `groupId`, `committeeId`, `asOf`, and `interest`. Default 20/max 1000, `nextOffset`
 - Rows are **MemberCouncil affiliation records**, not deduplicated people. Current records include the Federal Council (`councilId` 99) and the Federal Chancellor (98) beside the parliamentarians. Their `personNumber` feeds `chparl_get_member`, `chparl_get_votes`, `chparl_search_business`, and `chparl_search_transcripts`
 - `committeeId` (a `chparl_list_reference` topic `committees` id) lists that committee's current members: one row per membership, with `committeeFunctionId`/`committeeFunctionName`, and `totalCount` counting memberships. The other filters narrow the roster; a sub-committee has its own number and roster. Rosters take `membership` `current` only, so `former` or `all` fails as `incompatible_fields`. `committeeFound: false` with `guidance` marks an unknown committee; a committee with no published members returns `committeeFound: true` and an empty roster
 - `asOf` (with `committeeId`; `YYYY-MM-DD`, a date-time read as its day, no future day) lists the memberships open on that day, a membership's last day included, so a person whose function changed that day holds two rows. Rows carry the names, council, canton, party, and group recorded for that membership, with `committeeJoinedDate` and `committeeLeftDate` (which can lie in the future); `council`, `cantonId`, `partyId`, and `groupId` filter that recorded affiliation. Published history starts per committee, 1995-12-04 for standing committees. A day after today in Switzerland fails as `as_of_in_future`
@@ -107,7 +107,7 @@ Results credit **Parlamentsdienste der Bundesversammlung, Bern**, with source UR
 ### `chparl_get_member` <sub>tool</sub>
 
 - Requires `personNumber`. `overview` (default) returns identity and every MemberCouncil affiliation, unpaged; a miss returns `found: false`
-- `council_terms`, `committees`, `committee_history`, and `interests` page independently, default 20/max 100 with `nextOffset`. `committees` holds current memberships; `committee_history` is the ledger of every published committee membership, past and current, oldest first, each with the council recorded for it and its first and last day
+- `council_terms`, `committees`, `committee_history`, and `interests` page independently, default 20/max 1000 with `nextOffset`. `committees` holds current memberships; `committee_history` is the ledger of every published committee membership, past and current, oldest first, each with the council recorded for it and its first and last day
 - `interests` reads the current register. Entries for former members can disappear. A declaration can have a start date (`dateFrom`) but has no published end date. Joining to an `asOf` roster cannot establish a member’s ties on that day. A missing `paid` flag means unknown, and empty interests do not establish the absence of conflicts
 
 ---
@@ -115,7 +115,7 @@ Results credit **Parlamentsdienste der Bundesversammlung, Bern**, with source UR
 ### `chparl_list_reference` <sub>tool</sub>
 
 - Static topics `identifiers`, `coverage`, `languages`, and `statuses` (the official vocabulary effective 1 July 2023, each code tagged `era: "legacy" | "current"`). Live dictionaries `business_types`, `tags`, `councils`, `cantons`, `parties`, `groups`, `committees`, and `sessions`; a `tags` id feeds `chparl_search_business` `tagId`
-- Default 50/max 100, `nextOffset`. For `sessions`, use `onDate` to find sessions under way on an ISO calendar day, including their first and last days. Use `dateFrom` and `dateTo` for containment instead. A session matches those bounds only when it lies wholly inside the window. Combining `onDate` with either bound fails as `incompatible_fields`
+- Default 50/max 1000, `nextOffset`. For `sessions`, use `onDate` to find sessions under way on an ISO calendar day, including their first and last days. Use `dateFrom` and `dateTo` for containment instead. A session matches those bounds only when it lies wholly inside the window. Combining `onDate` with either bound fails as `incompatible_fields`
 - `query` filters `committees`, `parties`, and `groups` by a case- and accent-insensitive substring of each entry's label or abbreviation in the selected metadata language; abbreviations differ by language (`WAK-N` is `CER-N` in `fr`). With it, `totalCount`, `nextOffset`, and `hasMore` describe the filtered set. On another topic it fails as `incompatible_fields`
 
 ## Features
@@ -132,7 +132,7 @@ Swiss Parliament-specific:
 Agent-friendly output:
 
 - Provenance on every result: attribution to Parlamentsdienste der Bundesversammlung, plus the source URL and retrieval time of each upstream response
-- Whole-record pages: a page holds the requested `limit` records (clamped to the tool's cap with a notice), never shorter fields, and reports `returnedCount`, `hasMore`, `totalCount` when known, and the continuation
+- Whole-record pages: a page holds the requested `limit` records (clamped to the tool's cap with a notice by default, or rejected when `CHPARL_CLAMP_LIMITS=false`), never shorter fields, and reports `returnedCount`, `hasMore`, `totalCount` when known, and the continuation
 - One record on both surfaces: `content[]` carries every `structuredContent` field, with multiline text and HTML in JSON-encoded fenced blocks that decode back losslessly
 - Unknown stays unknown: absent source values are omitted rather than defaulted, empty results carry next-step guidance, and failures carry typed reasons such as `upstream_rate_limited`
 
@@ -167,10 +167,11 @@ For Docker or a source build, see [Running the server](#running-the-server).
 
 ## Configuration
 
-No server-specific environment variables are required.
+No credentials or API keys are required. One optional server-specific environment variable (`CHPARL_CLAMP_LIMITS`) controls over-cap page limits.
 
 | Variable | Description | Default |
 |:---|:---|:---|
+| `CHPARL_CLAMP_LIMITS` | Clamp over-cap `limit` requests to each call's maximum with a notice (`true`), or advertise `maximum: 1000` and reject over-cap requests pre-I/O (`false`). Invalid values fail startup. | `true` |
 | `MCP_TRANSPORT_TYPE` | Transport: `stdio` or `http`. | `stdio` |
 | `MCP_HTTP_PORT` | HTTP server port. | `3010` |
 | `MCP_SESSION_MODE` | HTTP session mode: `stateless`, `stateful`, or `auto`. | `stateless` |
@@ -181,7 +182,7 @@ No server-specific environment variables are required.
 | `OTEL_ENABLED` | Enable [OpenTelemetry](https://github.com/cyanheads/mcp-ts-core/tree/main/docs/telemetry). | `false` |
 | `MCP_USAGE_REPORTING` | **Off unless set to `true`.** Opt in to a daily summary of tool-call counts, failure types, and latency. Reports exclude argument values, results, and error messages. Respects `DO_NOT_TRACK`. See [Usage reports](#usage-reports). | unset (off) |
 
-See [`.env.example`](./.env.example) for the common framework overrides.
+See [`.env.example`](./.env.example) for the server and framework overrides.
 
 ### Usage reports
 
@@ -234,7 +235,8 @@ The image defaults to HTTP transport, stateless sessions, and logs to `/var/log/
 |:---|:---|
 | `skills/` | The published `switzerland-parliament-guide` agent skill, served over MCP and shipped in the package, the `.mcpb` bundle, and the Docker image. |
 | `src/index.ts` | `createApp()` entry point and service setup; seven tools and the published skill, no domain resources or prompts. |
-| `src/mcp-server/tools` | Tool definitions, shared lossless rendering, and single-record size notices. |
+| `src/config` | Lazy server-specific configuration parsed from environment variables (`CHPARL_CLAMP_LIMITS`). |
+| `src/mcp-server/tools` | Tool definitions, shared page-limit clamping/telemetry, lossless rendering, and single-record size notices. |
 | `src/services/parliament` | OData client, workflow deadlines, domain schemas and services, provenance, and reference snapshots. |
 | `tests/` | Unit and integration tests, mirroring the `src/` structure. |
 

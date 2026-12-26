@@ -1,6 +1,6 @@
 # switzerland-parliament-mcp-server - Directory Structure
 
-Generated on: 2026-12-13 20:52:15
+Generated on: 2026-12-26 00:04:00
 
 ```text
 switzerland-parliament-mcp-server/
@@ -140,6 +140,8 @@ switzerland-parliament-mcp-server/
 │   └── switzerland-parliament-guide/
 │       └── SKILL.md
 ├── src/
+│   ├── config/
+│   │   └── server-config.ts
 │   ├── mcp-server/
 │   │   ├── prompts/
 │   │   │   └── definitions/
@@ -154,6 +156,7 @@ switzerland-parliament-mcp-server/
 │   │       │   ├── search-business.tool.ts
 │   │       │   ├── search-members.tool.ts
 │   │       │   └── search-transcripts.tool.ts
+│   │       ├── page-limit.ts
 │   │       └── parliament-format.ts
 │   ├── services/
 │   │   └── parliament/
@@ -183,6 +186,8 @@ switzerland-parliament-mcp-server/
 │   │       └── workflow.ts
 │   └── index.ts
 ├── tests/
+│   ├── config/
+│   │   └── server-config.test.ts
 │   ├── fuzz/
 │   ├── helpers/
 │   │   ├── business.ts
@@ -200,6 +205,7 @@ switzerland-parliament-mcp-server/
 │   │       ├── date-ranges.test.ts
 │   │       ├── list-reference.test.ts
 │   │       ├── member-tools.test.ts
+│   │       ├── page-limit.test.ts
 │   │       ├── parliament-format.test.ts
 │   │       ├── transcript-enrichment.test.ts
 │   │       ├── transcripts.test.ts

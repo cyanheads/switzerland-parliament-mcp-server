@@ -67,13 +67,14 @@ Its definition validates topic-specific dates and `query`, resolves effective fi
 - Metadata language is `de`, `fr`, or `it`; it never translates Bulletin text. Preserve source strings, HTML, line endings, unknown codes, and absent values.
 - Every successful result carries `provenance` with attribution, source URLs, and actual download or snapshot dates.
 - A collection page holds `min(limit, cap)` whole rows; the caller sizes a response through `limit`, never a server-side byte budget, and fields are never shortened. The 24,000-byte `WHOLE_RESULT_NOTICE_BYTES` in `parliament-format.ts`, measured with `completeResultBytes`, only triggers the single-record size notices: the business texts outline, the member overview, the votes groups aggregate, and an exact transcript passage.
+- Page-size limits go through `pageLimitSchema()` and `resolvePageLimit()` in `src/mcp-server/tools/page-limit.ts`. Per-call caps are `1000` (`PARLIAMENT_MAX_PAGE_SIZE`), `300` for `chparl_search_transcripts` with `includeText: true` (`FULL_TEXT_TRANSCRIPT_MAX_PAGE_SIZE`), and `100` for `chparl_search_business` with `author`, `committeeId`, or `personNumber` (`HYDRATED_BUSINESS_MAX_PAGE_SIZE`, hydrating summaries in 50-ID batches within the 45-second deadline). With `CHPARL_CLAMP_LIMITS=true` (default), `tools/list` omits `maximum`, and over-cap requests clamp pre-I/O with a notice on both surfaces, a `ctx.log.info` record, and the `chparl.limit.clamped` OTel counter (`mcp.tool.name`). With `CHPARL_CLAMP_LIMITS=false`, `tools/list` advertises `maximum: 1000` and over-cap values fail pre-I/O (`InvalidParams` above `1000`, `ValidationError` above `100` or `300` on lower-cap routes). Invalid env values fail startup with `ConfigurationError` via `getServerConfig()`. `MemberService` reserves query-string length at `$top=1000`.
 - The source serves URL-encoded query strings of at most 2,048 bytes; `ODataClient` refuses a longer request before dispatch as ValidationError `request_too_long`. Every server-built ID list must fit at maximum ID width.
 - The source parses `$skip` as a signed Int32; `buildODataUrl` sends a larger offset as `MAX_SOURCE_SKIP` (2,147,483,647), which returns the empty past-end page and the whole-query count, so every `offset` up to `Number.MAX_SAFE_INTEGER` stays valid.
 - Each `chparl_get_business` relationship array has its own row schema picking exactly the fields its section's `$select` lets the mapping emit, in the superset's key order; a mapped field missing from its pick is dropped from both surfaces.
 - Business searches continue with `nextCursor`; other paged sections use `nextOffset` based on delivered rows. Author searches omit counts and scan `ID` ranges below the cursor, newest first, for one extra matching row, selecting only `ID` and `Language` and then hydrating the delivered rows in 50-ID batches; a scan that reaches its time limit returns what it found, possibly nothing, with `hasMore: true` and a cursor at the lowest business ID searched; committee pages, and `personNumber` pages without `role`, count role rows and omit a distinct business total, while one `role` reports an exact `totalCount`. A `tagId` search without `committeeId` or `personNumber` needs a submission-date window of at most 366 days and reports `totalCount` on its first page only: a continuation sends just its counted page request, never a recount.
 - Vote rows use canonical `CantonNumber` for `cantonId` and retain source `Voting.CantonID` as `votingCantonId`. Decision buckets preserve all distinct published labels in `decisionTexts`, including unknown codes.
 - Business text selection returns whole named fields unless `textOffset` or `textLength` selects a UTF-8 range of one field. Advance by `nextTextOffset` because the boundary can move. Automatic overflow can return `textDocument.kind: "outline"`. Member page counts have `scope: "page"`; complete vote/group counts require `mode: "groups"`.
-- No domain environment variables, credentials, domain resources, prompts, persistent cache, or background tasks are required; the only resources are the published skill's `skill://` files, served by the SDK.
+- No credentials, API keys, domain resources, prompts, persistent cache, or background tasks are required; the only domain environment variable is optional `CHPARL_CLAMP_LIMITS` (default `true`), and the only resources are the published skill's `skill://` files, served by the SDK.
 
 ### Server identity and lifecycle
 
@@ -87,7 +88,9 @@ await createApp({
   prompts: [],
   skills: 'skills',
   sessionMode: 'stateless',
+  usageReporting: { endpoint: 'https://telemetry.cyanheads.com/v1/reports' },
   setup() {
+    getServerConfig();
     initParliamentService();
   },
 });
@@ -134,15 +137,18 @@ skills/
   switzerland-parliament-guide/         # Published agent skill (served as skill://)
 src/
   index.ts                              # createApp() registration and setup
+  config/
+    server-config.ts                    # Lazy CHPARL_CLAMP_LIMITS runtime configuration
   mcp-server/tools/
     definitions/                        # Seven chparl_ tool definitions
+    page-limit.ts                       # Shared page-limit schema, clamping/rejection, and OTel counter
     parliament-format.ts                # Lossless rendering and single-record size notices
-  services/parliament/                   # Domain schemas/services, OData client,
+  services/parliament/                  # Domain schemas/services, OData client,
                                         # deadlines, provenance, static references
 tests/
   helpers/                              # Source fixtures and workflow helpers
-  mcp-server/tools/                      # Tool behavior and rendering tests
-  services/parliament/                   # Network boundary and domain tests
+  mcp-server/tools/                     # Tool behavior and rendering tests
+  services/parliament/                  # Network boundary and domain tests
 ```
 
 ---
@@ -244,7 +250,7 @@ Available skills:
 
 ## Bundling
 
-`bun run bundle` produces a `.mcpb` extension bundle for one-click install in Claude Desktop. Every excluded root path needs a root-anchored `.mcpbignore` line; root `skills/` is never excluded. After packing, `scripts/clean-mcpb.ts` prunes dev dependencies, dependency-shipped agent docs (`framework-skills/`, `skills/`, `.claude/`, `.agents/`, `AGENTS.md`, and `CLAUDE.md` at a package's root, and `SKILL.md` anywhere; a `skills/` deeper in a package is runtime code and stays), platform-specific native bindings, node-gyp generator/intermediate files that expose packing-machine paths (compiled `*.node` addons stay), and build-only framework and better-sqlite3 files. `lint:packaging` checks the exclusions and packed content. MCPB uses Node and stdio; Streamable HTTP runs separately. This keyless server needs no bundle user configuration.
+`bun run bundle` produces a `.mcpb` extension bundle for one-click install in Claude Desktop. Every excluded root path needs a root-anchored `.mcpbignore` line; root `skills/` is never excluded. After packing, `scripts/clean-mcpb.ts` prunes dev dependencies, dependency-shipped agent docs (`framework-skills/`, `skills/`, `.claude/`, `.agents/`, `AGENTS.md`, and `CLAUDE.md` at a package's root, and `SKILL.md` anywhere; a `skills/` deeper in a package is runtime code and stays), platform-specific native bindings, node-gyp generator/intermediate files that expose packing-machine paths (compiled `*.node` addons stay), and build-only framework and better-sqlite3 files. `lint:packaging` checks the exclusions and packed content. MCPB uses Node and stdio; Streamable HTTP runs separately. This keyless server requires no credentials and exposes optional `CHPARL_CLAMP_LIMITS` (default `true`) in bundle `user_config`.
 
 **Adding an env var requires both files:** `server.json` (registry discovery, `environmentVariables[]`) and `manifest.json` (bundle install UX, `mcp_config.env` + `user_config`). `lint:packaging` (run by `devcheck`) verifies the env var names match, that every `user_config` option is wired into `mcp_config.env` as `"X": "${user_config.X}"` (the host substitutes nothing else — `"${X}"` reaches the server as that literal string), and that an optional string option carries `"default": ""`.
 
