@@ -22,8 +22,8 @@ import {
 } from '@/services/parliament/normalization.js';
 import { ProvenanceSchema, provenance } from '@/services/parliament/provenance.js';
 import { withWorkflow } from '@/services/parliament/workflow.js';
+import { PARLIAMENT_MAX_PAGE_SIZE, pageLimitSchema, resolvePageLimit } from '../page-limit.js';
 import {
-  clampNotice,
   fieldTrailer,
   formatParliamentResult,
   isPastEnd,
@@ -47,7 +47,7 @@ const EnrichmentSchema = z.object({
     .number()
     .int()
     .positive()
-    .max(100)
+    .max(PARLIAMENT_MAX_PAGE_SIZE)
     .describe('Effective requested page size after clamping.'),
   totalCount: z
     .number()
@@ -151,13 +151,9 @@ export const searchMembersTool = tool('chparl_search_members', {
     language: LanguageSchema.describe(
       'Metadata language: de (default), fr, or it; uppercase is accepted.',
     ),
-    limit: z
-      .number()
-      .int()
-      .min(1)
-      .max(10_000)
+    limit: pageLimitSchema()
       .default(20)
-      .describe('Requested page size, default 20, effective maximum 100 with notice.'),
+      .describe('Requested page size, default 20, effective maximum 1000 with notice.'),
     offset: z
       .number()
       .int()
@@ -246,16 +242,23 @@ export const searchMembersTool = tool('chparl_search_members', {
       if (asOf > today)
         throw ctx.fail('as_of_in_future', `asOf ${asOf} is after today in Switzerland (${today}).`);
     }
+    const pageLimit = resolvePageLimit(
+      ctx,
+      'chparl_search_members',
+      input.limit,
+      PARLIAMENT_MAX_PAGE_SIZE,
+      20,
+    );
     const filters = MemberSearchFiltersSchema.parse({
       ...input,
       asOf,
-      limit: Math.min(input.limit, 100),
+      limit: pageLimit.limit,
     });
     return withWorkflow(ctx, async (workflow) => {
       const page = await service.searchMembers(filters, workflow);
       const members = page.items;
       const notice = joinNotices(
-        clampNotice(input.limit, filters.limit),
+        pageLimit.notice,
         page.literalNameMatch &&
           'The expanded name filter exceeds the source URL limit. The whole name query was matched as a single substring.',
         members.length === 0 &&

@@ -6,20 +6,32 @@
 import { z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { createMockContext, runToolContract } from '@cyanheads/mcp-ts-core/testing';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { resetServerConfig } from '@/config/server-config.js';
 import { getBusinessTool } from '@/mcp-server/tools/definitions/get-business.tool.js';
 import { listBusinessSection } from '@/services/parliament/business-relations.js';
 import { withWorkflow } from '@/services/parliament/workflow.js';
 import { businessRow, businessSummary, expectBusinessParity } from '../../helpers/business.js';
-import { parliamentHttp, resultBytes, textContent } from '../../helpers/parliament.js';
+import {
+  inputSchemaProperties,
+  parliamentHttp,
+  resultBytes,
+  textContent,
+  validationErrorSurfaces,
+} from '../../helpers/parliament.js';
 
 let http: ReturnType<typeof parliamentHttp>;
 beforeEach(() => {
+  resetServerConfig();
   http = parliamentHttp(() => {
     throw new Error('Unexpected Parliament request.');
   });
 });
-afterEach(() => http.restore());
+afterEach(() => {
+  http.restore();
+  vi.unstubAllEnvs();
+  resetServerConfig();
+});
 
 function serveBusiness(row: unknown) {
   http.reset();
@@ -1371,8 +1383,8 @@ describe('chparl_get_business', () => {
   );
 
   it.each([
-    ['resolutions', 582],
-    ['publications', 537],
+    ['resolutions', 583],
+    ['publications', 538],
   ] as const)(
     'sends one %s page request of at most %i bytes at maximum widths',
     async (section, bound) => {
@@ -1382,13 +1394,13 @@ describe('chparl_get_business', () => {
           '2147483647',
           section,
           'it',
-          { limit: 100, offset: Number.MAX_SAFE_INTEGER },
+          { limit: 1000, offset: Number.MAX_SAFE_INTEGER },
           workflow,
         ),
       );
       expect(http.calls).toHaveLength(1);
       const url = new URL(http.calls[0]?.request.url ?? '');
-      expect(url.searchParams.get('$top')).toBe('100');
+      expect(url.searchParams.get('$top')).toBe('1000');
       expect(url.search.length - 1).toBeLessThanOrEqual(bound);
     },
   );
@@ -1412,7 +1424,7 @@ describe('chparl_get_business', () => {
       const result = await runToolContract(getBusinessTool, {
         businessId: '20991234',
         section: 'subjects',
-        limit: 101,
+        limit: 10_001,
         offset,
       });
       expect(result.structuredContent).toMatchObject({
@@ -1421,11 +1433,11 @@ describe('chparl_get_business', () => {
         returnedCount: 0,
         totalCount: Number(total),
         hasMore: false,
-        effectiveLimit: 100,
+        effectiveLimit: 1000,
       });
       expect(result.structuredContent).not.toHaveProperty('nextOffset');
       expect(textContent(result)).toContain(guidance);
-      expect(textContent(result)).toContain('clamped to 100');
+      expect(textContent(result)).toContain('clamped to 1000');
       expectBusinessParity(result);
     },
   );
@@ -1517,7 +1529,7 @@ describe('chparl_get_business', () => {
         const result = await runToolContract(getBusinessTool, {
           businessId: '20991234',
           section,
-          limit: offset === 0 ? 101 : 100,
+          limit: 100,
           offset,
         });
         expect(result.isError).not.toBe(true);
@@ -1531,13 +1543,7 @@ describe('chparl_get_business', () => {
           hasMore: more,
           ...(more && { nextOffset: offset + size }),
         });
-        if (offset === 0) {
-          expect(result.structuredContent).toMatchObject({
-            notice: 'Requested limit 101 was clamped to 100.',
-          });
-        } else {
-          expect(result.structuredContent).not.toHaveProperty('notice');
-        }
+        expect(result.structuredContent).not.toHaveProperty('notice');
         if (!more) expect(result.structuredContent).not.toHaveProperty('nextOffset');
         expectBusinessParity(result);
         collected.push(...items);
@@ -1562,6 +1568,103 @@ describe('chparl_get_business', () => {
       expectBusinessParity(pastEnd);
     },
   );
+
+  it('walks 1,050 relationship rows at the 1,000-row cap, clamps 10001 and 1e20, and rejects over-cap pre-I/O in strict mode', async () => {
+    const total = 1050;
+    const rows = Array.from({ length: total }, (_, index) => ({
+      Language: 'DE',
+      BusinessNumber: 20991234,
+      IdSubject: String(9007199254740993n + BigInt(index)),
+      Title: `Subject ${index}`,
+      Subjects: subjectMeeting,
+    }));
+    http.reset();
+    http.route({
+      match: () => true,
+      respond: (request) => {
+        const url = new URL(request.url);
+        if (url.pathname.includes('Business(')) return Response.json({ d: businessRow });
+        const offset = Number(url.searchParams.get('$skip'));
+        const top = Number(url.searchParams.get('$top'));
+        return Response.json({
+          d: { results: rows.slice(offset, offset + top), __count: String(total) },
+        });
+      },
+    });
+    const first = await runToolContract(getBusinessTool, {
+      businessId: '20991234',
+      section: 'subjects',
+      limit: 10_001,
+    });
+    expect(first.isError).not.toBe(true);
+    expect(first.structuredContent).toMatchObject({
+      effectiveLimit: 1000,
+      returnedCount: 1000,
+      totalCount: total,
+      hasMore: true,
+      nextOffset: 1000,
+      notice: 'Requested limit 10001 was clamped to 1000.',
+    });
+    expect(textContent(first)).toContain('Requested limit 10001 was clamped to 1000.');
+    expect(textContent(first)).toContain('Subject 0');
+    expect(textContent(first)).toContain('Subject 999');
+    expect(new URL(http.calls[1]?.request.url ?? '').searchParams.get('$top')).toBe('1000');
+
+    const second = await runToolContract(getBusinessTool, {
+      businessId: '20991234',
+      section: 'subjects',
+      limit: 1e20,
+      offset: 1000,
+    });
+    expect(second.isError).not.toBe(true);
+    const secondNotice = `Requested limit ${1e20} was clamped to 1000.`;
+    expect(second.structuredContent).toMatchObject({
+      effectiveLimit: 1000,
+      returnedCount: 50,
+      totalCount: total,
+      hasMore: false,
+      notice: secondNotice,
+    });
+    expect(second.structuredContent).not.toHaveProperty('nextOffset');
+    expect(textContent(second)).toContain(secondNotice);
+    const deliveredIds = [first, second].flatMap((page) =>
+      (getBusinessTool.output.parse(page.structuredContent).subjects ?? []).map(
+        (item) => item.subjectId,
+      ),
+    );
+    expect(deliveredIds).toEqual(rows.map((row) => row.IdSubject));
+
+    const limitSchema = () => inputSchemaProperties(getBusinessTool.input).limit;
+    expect(limitSchema()).toMatchObject({ type: 'integer', minimum: 1 });
+    expect(limitSchema()).not.toHaveProperty('maximum');
+
+    vi.stubEnv('CHPARL_CLAMP_LIMITS', 'false');
+    resetServerConfig();
+    expect(limitSchema()).toMatchObject({ type: 'integer', minimum: 1, maximum: 1000 });
+
+    const callsBefore = http.calls.length;
+    const rejected = await runToolContract(getBusinessTool, {
+      businessId: '99999999',
+      section: 'subjects',
+      limit: 1001,
+    });
+    expect(rejected.isError).toBe(true);
+    const err = validationErrorSurfaces(rejected);
+    expect(err.code).toBe(JsonRpcErrorCode.InvalidParams);
+    expect(err.message).toContain('1000');
+    expect(err.text).toContain('1000');
+    for (const section of ['overview', 'texts'] as const) {
+      const incompatible = await runToolContract(getBusinessTool, {
+        businessId: '20991234',
+        section,
+        limit: 20,
+      });
+      expect(incompatible.structuredContent).toMatchObject({
+        error: { data: { reason: 'incompatible_fields' } },
+      });
+    }
+    expect(http.calls).toHaveLength(callsBefore);
+  });
 
   const selected = {
     businessId: '20991234',
@@ -2163,6 +2266,8 @@ describe('chparl_get_business', () => {
     { businessId: '20991234', section: 'subjects', offset: -1 },
     { businessId: '20991234', section: 'subjects', offset: Number.MAX_SAFE_INTEGER + 1 },
     { businessId: '20991234', section: 'subjects', limit: 0 },
+    { businessId: '20991234', section: 'subjects', limit: -1 },
+    { businessId: '20991234', section: 'subjects', limit: 1.5 },
     { ...selected, textLength: 0 },
     { ...selected, textOffset: -1 },
     { ...selected, textLength: 1.5 },
@@ -2173,6 +2278,43 @@ describe('chparl_get_business', () => {
       error: { code: JsonRpcErrorCode.InvalidParams },
     });
     expect(http.calls).toHaveLength(0);
+  });
+
+  it('explains businessId format on both surfaces without regex syntax and keeps its JSON Schema pattern', async () => {
+    const expected =
+      'Use an eight-digit business ID (such as 20230073) or a published short number (such as 23.073); use chparl_search_business to find one.';
+    for (const input of [{ businessId: '23-073' }, { businessId: '   ' }] as const) {
+      const result = await runToolContract(getBusinessTool, input);
+      const surfaces = validationErrorSurfaces(result);
+      expect(surfaces.code).toBe(JsonRpcErrorCode.InvalidParams);
+      for (const surface of [surfaces.text, surfaces.message, surfaces.hint]) {
+        expect(surface).toContain(expected);
+        expect(surface).not.toContain('must match pattern');
+        expect(surface).not.toMatch(/\/\^/);
+      }
+    }
+    expect(inputSchemaProperties(getBusinessTool.input).businessId?.pattern).toBe(
+      '^(?:[1-9]\\d{7}|\\d{2}\\.\\d{3,4})$',
+    );
+    expect(http.calls).toHaveLength(0);
+  });
+
+  it('retains the limit clamp notice on missing-business relationship lookups', async () => {
+    serveBusiness(null);
+    const missing = await runToolContract(getBusinessTool, {
+      businessId: '20991234',
+      section: 'bills',
+      limit: 10_001,
+    });
+    expect(missing.isError).not.toBe(true);
+    expect(missing.structuredContent).toMatchObject({
+      found: false,
+      section: 'bills',
+      effectiveFilters: { limit: 1000, offset: 0 },
+      notice: 'Requested limit 10001 was clamped to 1000.',
+    });
+    expect(textContent(missing)).toContain('Requested limit 10001 was clamped to 1000.');
+    expectBusinessParity(missing);
   });
 
   it('settles caller cancellation before HTTP on both public surfaces', async () => {

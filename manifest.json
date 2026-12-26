@@ -19,7 +19,8 @@
       "env": {
         "MCP_TRANSPORT_TYPE": "stdio",
         "MCP_AUTH_MODE": "none",
-        "NODE_ENV": "production"
+        "NODE_ENV": "production",
+        "CHPARL_CLAMP_LIMITS": "${user_config.CHPARL_CLAMP_LIMITS}"
       }
     }
   },
@@ -28,5 +29,13 @@
   },
   "tools_generated": true,
   "prompts_generated": true,
-  "user_config": {}
+  "user_config": {
+    "CHPARL_CLAMP_LIMITS": {
+      "type": "boolean",
+      "title": "Clamp over-cap page limits",
+      "description": "Clamp limit requests above a call's maximum with a notice (default: true). Disable to reject over-cap requests before upstream calls.",
+      "required": false,
+      "default": true
+    }
+  }
 }

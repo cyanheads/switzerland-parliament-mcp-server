@@ -27,6 +27,13 @@
           "format": "string",
           "isRequired": false,
           "default": "info"
+        },
+        {
+          "name": "CHPARL_CLAMP_LIMITS",
+          "description": "Clamp over-cap page limits to each call's maximum with a notice (default: true). Set to 'false' to reject over-cap requests before upstream calls.",
+          "format": "boolean",
+          "isRequired": false,
+          "default": "true"
         }
       ],
       "transport": {
@@ -80,6 +87,13 @@
           "format": "string",
           "isRequired": false,
           "default": "info"
+        },
+        {
+          "name": "CHPARL_CLAMP_LIMITS",
+          "description": "Clamp over-cap page limits to each call's maximum with a notice (default: true). Set to 'false' to reject over-cap requests before upstream calls.",
+          "format": "boolean",
+          "isRequired": false,
+          "default": "true"
         }
       ],
       "transport": {

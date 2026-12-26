@@ -30,7 +30,12 @@ import {
 } from '@/services/parliament/transcript-service.js';
 import { withWorkflow } from '@/services/parliament/workflow.js';
 import {
-  clampNotice,
+  FULL_TEXT_TRANSCRIPT_MAX_PAGE_SIZE,
+  PARLIAMENT_MAX_PAGE_SIZE,
+  pageLimitSchema,
+  resolvePageLimit,
+} from '../page-limit.js';
+import {
   completeResultBytes,
   fieldTrailer,
   formatParliamentResult,
@@ -182,14 +187,10 @@ export const searchTranscriptsTool = tool('chparl_search_transcripts', {
       .describe(
         'Return whole original text and references; defaults true for transcriptId and false for searches. Explicit false always wins.',
       ),
-    limit: z
-      .number()
-      .int()
-      .min(1)
-      .max(10_000)
+    limit: pageLimitSchema()
       .optional()
       .describe(
-        'Search page request: metadata default 20/max 100, full text default 3/max 10; clamped with notice. Incompatible with transcriptId.',
+        'Search page request: metadata default 20/max 1000, full text default 3/max 300; clamped with notice. Incompatible with transcriptId.',
       ),
     offset: z
       .number()
@@ -311,9 +312,17 @@ export const searchTranscriptsTool = tool('chparl_search_transcripts', {
 
     const exact = input.transcriptId !== undefined;
     const includeText = input.includeText ?? exact;
-    const requestedLimit = input.limit ?? (includeText ? 3 : 20);
+    const resolvedLimit = exact
+      ? undefined
+      : resolvePageLimit(
+          ctx,
+          'chparl_search_transcripts',
+          input.limit,
+          includeText ? FULL_TEXT_TRANSCRIPT_MAX_PAGE_SIZE : PARLIAMENT_MAX_PAGE_SIZE,
+          includeText ? 3 : 20,
+        );
     const paging = {
-      limit: Math.min(requestedLimit, includeText ? 10 : 100),
+      limit: resolvedLimit?.limit ?? (includeText ? 3 : 20),
       offset: input.offset ?? 0,
     };
     const filters = TranscriptFiltersSchema.parse({
@@ -362,7 +371,7 @@ export const searchTranscriptsTool = tool('chparl_search_transcripts', {
         await enrichTranscripts(items, filters.language, workflow);
       const hasMore = transcripts.length > 0 && result.hasMore;
       const notice = joinNotices(
-        clampNotice(requestedLimit, paging.limit),
+        resolvedLimit?.notice,
         transcripts.length === 0 &&
           result.scopeFound !== false &&
           (result.noSubjects

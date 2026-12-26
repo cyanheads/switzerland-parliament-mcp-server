@@ -3,6 +3,7 @@
  * @module tests/helpers/parliament
  */
 
+import { z } from '@cyanheads/mcp-ts-core';
 import { createFetchMock, type FetchMockResponder } from '@cyanheads/mcp-ts-core/testing';
 import MarkdownIt from 'markdown-it';
 
@@ -31,6 +32,43 @@ export function textContent(result: {
   return result.content
     .flatMap((block) => (block.type === 'text' ? [block.text ?? ''] : []))
     .join('\n');
+}
+
+/** Render a tool's input JSON Schema properties as advertised to `tools/list`. */
+export function inputSchemaProperties(schema: z.ZodType): Record<string, Record<string, unknown>> {
+  const rendered = z.toJSONSchema(schema, { io: 'input' }) as {
+    properties?: Record<string, Record<string, unknown>>;
+  };
+  return rendered.properties ?? {};
+}
+
+/** Extract the validation error strings rendered across both MCP error surfaces. */
+export function validationErrorSurfaces(result: {
+  content: readonly { type: string; text?: string }[];
+  structuredContent?: unknown;
+}): {
+  code: unknown;
+  text: string;
+  message: string;
+  hint: string;
+} {
+  const error = (
+    result.structuredContent as
+      | {
+          error?: {
+            code?: unknown;
+            message?: unknown;
+            data?: { recovery?: { hint?: unknown } };
+          };
+        }
+      | undefined
+  )?.error;
+  return {
+    code: error?.code,
+    text: textContent(result),
+    message: typeof error?.message === 'string' ? error.message : '',
+    hint: typeof error?.data?.recovery?.hint === 'string' ? error.data.recovery.hint : '',
+  };
 }
 
 /** UTF-8 bytes of both public surfaces of a tool result, measured independently of the server's fitting. */

@@ -329,7 +329,7 @@ export class MemberService {
     if (
       filters.query !== undefined &&
       words.length > 1 &&
-      queryStringBytes(buildODataUrl(query, 100, MAX_SOURCE_SKIP)) > MAX_QUERY_STRING_BYTES
+      queryStringBytes(buildODataUrl(query, 1000, MAX_SOURCE_SKIP)) > MAX_QUERY_STRING_BYTES
     ) {
       query = withNames([filters.query]);
       const page = await this.#client.collection(query, schema, filters, workflow);

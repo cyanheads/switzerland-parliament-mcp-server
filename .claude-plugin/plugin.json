@@ -12,12 +12,22 @@
   "repository": "https://github.com/cyanheads/switzerland-parliament-mcp-server",
   "license": "Apache-2.0",
   "keywords": ["mcp", "mcp-server", "model-context-protocol", "ai-agents", "ai-tools", "typescript", "bun", "stdio", "streamable-http", "cyanheads", "switzerland", "parliament", "curia-vista", "votes", "open-data"],
+  "userConfig": {
+    "CHPARL_CLAMP_LIMITS": {
+      "type": "boolean",
+      "title": "Clamp over-cap page limits",
+      "description": "Clamp limit requests above a call's maximum with a notice (default: true). Disable to reject over-cap requests before upstream calls.",
+      "required": false,
+      "default": true
+    }
+  },
   "mcpServers": {
     "switzerland-parliament-mcp-server": {
       "command": "npx",
       "args": ["-y", "@cyanheads/switzerland-parliament-mcp-server"],
       "env": {
-        "MCP_TRANSPORT_TYPE": "stdio"
+        "MCP_TRANSPORT_TYPE": "stdio",
+        "CHPARL_CLAMP_LIMITS": "${user_config.CHPARL_CLAMP_LIMITS}"
       }
     }
   }

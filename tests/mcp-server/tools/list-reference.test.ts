@@ -6,18 +6,22 @@
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { resetServerConfig } from '@/config/server-config.js';
 import { listReferenceTool } from '@/mcp-server/tools/definitions/list-reference.tool.js';
 import { completeResultBytes } from '@/mcp-server/tools/parliament-format.js';
 import { initParliamentService } from '@/services/parliament/parliament-service.js';
 import {
   decodeParliamentMarkdown,
+  inputSchemaProperties,
   parliamentHttp,
   resultBytes,
   textContent,
+  validationErrorSurfaces,
 } from '../../helpers/parliament.js';
 
 let http: ReturnType<typeof parliamentHttp>;
 beforeEach(() => {
+  resetServerConfig();
   initParliamentService();
   http = parliamentHttp(() => {
     throw new Error('Unexpected Parliament request.');
@@ -26,6 +30,8 @@ beforeEach(() => {
 afterEach(() => {
   http.restore();
   vi.useRealTimers();
+  vi.unstubAllEnvs();
+  resetServerConfig();
 });
 
 function serve(body: unknown, status = 200, headers?: Record<string, string>) {
@@ -136,11 +142,11 @@ describe('chparl_list_reference', () => {
     expect(result.isError).not.toBe(true);
     expect(result.structuredContent).toMatchObject({
       items: [],
-      effectiveFilters: { topic: 'sessions', language: 'fr', limit: 100, offset: 9 },
+      effectiveFilters: { topic: 'sessions', language: 'fr', limit: 1000, offset: 9 },
       returnedCount: 0,
       totalCount: 3,
       hasMore: false,
-      notice: expect.stringContaining('clamped to 100'),
+      notice: expect.stringContaining('clamped to 1000'),
     });
     expect(result.structuredContent).not.toHaveProperty('nextOffset');
     expect(result.structuredContent).not.toHaveProperty('effectiveFilters.query');
@@ -149,7 +155,7 @@ describe('chparl_list_reference', () => {
     expect(text).toContain('offset zero');
     const url = new URL(http.calls[0]?.request.url ?? '');
     expect(url.searchParams.get('$filter')).toBe("Language eq 'FR'");
-    expect(url.searchParams.get('$top')).toBe('100');
+    expect(url.searchParams.get('$top')).toBe('1000');
   });
 
   it('distinguishes zero hits from past end while retaining empty source provenance', async () => {
@@ -218,11 +224,11 @@ describe('chparl_list_reference', () => {
     const result = await runToolContract(listReferenceTool, {
       topic: 'sessions',
       dateFrom: '2099-01-01',
-      limit: 500,
+      limit: 1500,
     });
     const notice =
-      'Requested limit 500 was clamped to 100. No session starts on or after 2099-01-01; a session that started earlier is excluded. Move dateFrom earlier.';
-    expect(result.structuredContent).toMatchObject({ items: [], effectiveLimit: 100, notice });
+      'Requested limit 1500 was clamped to 1000. No session starts on or after 2099-01-01; a session that started earlier is excluded. Move dateFrom earlier.';
+    expect(result.structuredContent).toMatchObject({ items: [], effectiveLimit: 1000, notice });
     expect(textContent(result)).toContain(notice);
   });
 
@@ -343,23 +349,71 @@ describe('chparl_list_reference', () => {
     expect(http.calls).toHaveLength(0);
   });
 
-  it('delivers a maximum page and a caller continuation from actual rows', async () => {
-    serve({
-      d: {
-        results: Array.from({ length: 100 }, (_, index) => ({ ID: index + 1, Language: 'DE' })),
-        __count: '101',
+  it('delivers a 1,000-row maximum page and walks continuations once per row to past the end', async () => {
+    const allRows = Array.from({ length: 1050 }, (_, index) => ({
+      ID: index + 1,
+      Language: 'DE',
+      CouncilName: `Council ${index + 1}`,
+    }));
+    http.reset();
+    http.route({
+      match: () => true,
+      respond: (request) => {
+        const url = new URL(request.url);
+        const skip = Number(url.searchParams.get('$skip'));
+        const top = Number(url.searchParams.get('$top'));
+        return Response.json({
+          d: { results: allRows.slice(skip, skip + top), __count: String(allRows.length) },
+        });
       },
     });
-    const result = await runToolContract(listReferenceTool, { topic: 'councils', limit: 100 });
-    expect(result.structuredContent).toMatchObject({
-      returnedCount: 100,
-      effectiveLimit: 100,
-      nextOffset: 100,
-      totalCount: 101,
+    const first = await runToolContract(listReferenceTool, { topic: 'councils', limit: 1000 });
+    expect(first.isError).not.toBe(true);
+    expect(first.structuredContent).toMatchObject({
+      returnedCount: 1000,
+      effectiveLimit: 1000,
+      nextOffset: 1000,
+      totalCount: 1050,
       hasMore: true,
     });
-    expect(listReferenceTool.output.parse(result.structuredContent).items).toHaveLength(100);
-    expect(textContent(result)).toContain('100');
+    expect(first.structuredContent).not.toHaveProperty('notice');
+    expect(new URL(http.calls[0]?.request.url ?? '').searchParams.get('$top')).toBe('1000');
+    const firstItems = listReferenceTool.output.parse(first.structuredContent).items;
+    expect(firstItems).toHaveLength(1000);
+    expect(textContent(first)).toContain('Council 1');
+    expect(textContent(first)).toContain('Council 1000');
+
+    const second = await runToolContract(listReferenceTool, {
+      topic: 'councils',
+      limit: 1000,
+      offset: 1000,
+    });
+    expect(second.isError).not.toBe(true);
+    expect(second.structuredContent).toMatchObject({
+      returnedCount: 50,
+      effectiveLimit: 1000,
+      totalCount: 1050,
+      hasMore: false,
+    });
+    expect(second.structuredContent).not.toHaveProperty('nextOffset');
+    const secondItems = listReferenceTool.output.parse(second.structuredContent).items;
+    expect([...firstItems, ...secondItems].map((item) => item.id)).toEqual(
+      allRows.map((row) => String(row.ID)),
+    );
+
+    const past = await runToolContract(listReferenceTool, {
+      topic: 'councils',
+      limit: 1000,
+      offset: 1050,
+    });
+    expect(past.structuredContent).toMatchObject({
+      items: [],
+      returnedCount: 0,
+      totalCount: 1050,
+      hasMore: false,
+      notice: expect.stringContaining('past the last matching reference entry'),
+    });
+    expect(past.structuredContent).not.toHaveProperty('nextOffset');
   });
 
   it('delivers every large label on a full page and measures the actual enriched result exactly', async () => {
@@ -634,7 +688,8 @@ describe('chparl_list_reference', () => {
 
   it.each([
     { topic: 'councils', limit: 0 },
-    { topic: 'councils', limit: 10_001 },
+    { topic: 'councils', limit: -1 },
+    { topic: 'councils', limit: 1.5 },
     { topic: 'councils', offset: -1 },
     { topic: 'councils', offset: Number.MAX_SAFE_INTEGER + 1 },
     { topic: 'sessions', dateFrom: '2026-02-30' },
@@ -646,6 +701,53 @@ describe('chparl_list_reference', () => {
       error: { code: JsonRpcErrorCode.InvalidParams },
     });
     expect(http.calls).toHaveLength(0);
+  });
+
+  it('clamps 10001 and 1e20 on live topics and switches schema and pre-I/O rejection under CHPARL_CLAMP_LIMITS=false', async () => {
+    const limitSchema = () => inputSchemaProperties(listReferenceTool.input).limit;
+
+    expect(limitSchema()).toMatchObject({ type: 'integer', minimum: 1, default: 50 });
+    expect(limitSchema()).not.toHaveProperty('maximum');
+
+    for (const requested of [10_001, 1e20]) {
+      serve({ d: { results: [{ ID: 1, Language: 'DE' }], __count: '1' } });
+      const result = await runToolContract(listReferenceTool, {
+        topic: 'councils',
+        limit: requested,
+      });
+      expect(result.isError).not.toBe(true);
+      const expectedNotice = `Requested limit ${requested} was clamped to 1000.`;
+      expect(result.structuredContent).toMatchObject({
+        effectiveLimit: 1000,
+        effectiveFilters: { topic: 'councils', limit: 1000 },
+        notice: expectedNotice,
+      });
+      expect(textContent(result)).toContain(expectedNotice);
+      expect(new URL(http.calls[0]?.request.url ?? '').searchParams.get('$top')).toBe('1000');
+    }
+
+    vi.stubEnv('CHPARL_CLAMP_LIMITS', 'false');
+    resetServerConfig();
+    expect(limitSchema()).toMatchObject({
+      type: 'integer',
+      minimum: 1,
+      maximum: 1000,
+      default: 50,
+    });
+
+    http.reset();
+    const rejected = await runToolContract(listReferenceTool, { topic: 'councils', limit: 1001 });
+    expect(rejected.isError).toBe(true);
+    const err = validationErrorSurfaces(rejected);
+    expect(err.code).toBe(JsonRpcErrorCode.InvalidParams);
+    expect(err.message).toContain('1000');
+    expect(err.text).toContain('1000');
+    expect(http.calls).toHaveLength(0);
+
+    serve({ d: { results: [], __count: '0' } });
+    const allowed = await runToolContract(listReferenceTool, { topic: 'councils', limit: 1000 });
+    expect(allowed.isError).not.toBe(true);
+    expect(new URL(http.calls[0]?.request.url ?? '').searchParams.get('$top')).toBe('1000');
   });
 
   it('publishes rate-limit reason, Retry-After and recovery without source stack traces', async () => {

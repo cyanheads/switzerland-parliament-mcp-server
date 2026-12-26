@@ -33,8 +33,8 @@ import {
   listVotes,
 } from '@/services/parliament/vote-service.js';
 import { withWorkflow } from '@/services/parliament/workflow.js';
+import { PARLIAMENT_MAX_PAGE_SIZE, pageLimitSchema, resolvePageLimit } from '../page-limit.js';
 import {
-  clampNotice,
   completeResultBytes,
   fieldTrailer,
   formatParliamentResult,
@@ -200,14 +200,10 @@ export const getVotesTool = tool('chparl_get_votes', {
     language: LanguageSchema.describe(
       'Metadata language: de (default), fr, or it; decision text remains as published.',
     ),
-    limit: z
-      .number()
-      .int()
-      .min(1)
-      .max(10_000)
+    limit: pageLimitSchema()
       .optional()
       .describe(
-        'Paged modes only: votes default 10/max 50, members default 25/max 100; higher requests are clamped with notice.',
+        'Paged modes only: votes default 10, members default 25; clamped to 1000 with notice.',
       ),
     offset: z
       .number()
@@ -277,9 +273,18 @@ export const getVotesTool = tool('chparl_get_votes', {
         throw ctx.fail('incompatible_fields');
     }
 
-    const requestedLimit = input.limit ?? (input.mode === 'votes' ? 10 : 25);
+    const resolvedLimit =
+      input.mode === 'groups'
+        ? undefined
+        : resolvePageLimit(
+            ctx,
+            'chparl_get_votes',
+            input.limit,
+            PARLIAMENT_MAX_PAGE_SIZE,
+            input.mode === 'votes' ? 10 : 25,
+          );
     const paging = {
-      limit: Math.min(requestedLimit, input.mode === 'votes' ? 50 : 100),
+      limit: resolvedLimit?.limit ?? (input.mode === 'votes' ? 10 : 25),
       offset: input.offset ?? 0,
     };
     const filters = FiltersSchema.parse({
@@ -300,7 +305,10 @@ export const getVotesTool = tool('chparl_get_votes', {
       if (input.businessId !== undefined) {
         const raw = await resolveBusiness(input.businessId, input.language, workflow);
         if (!raw) {
-          ctx.enrich({ effectiveFilters: filters });
+          ctx.enrich({
+            effectiveFilters: filters,
+            ...(resolvedLimit?.notice !== undefined && { notice: resolvedLimit.notice }),
+          });
           return {
             ...base,
             found: false,
@@ -321,7 +329,7 @@ export const getVotesTool = tool('chparl_get_votes', {
         );
         const votes = result.items;
         const notice = joinNotices(
-          clampNotice(requestedLimit, paging.limit),
+          resolvedLimit?.notice,
           votes.length === 0 &&
             (isPastEnd(result.totalCount, paging.offset)
               ? 'The requested offset is past the last matching vote. Call chparl_get_votes with mode votes, the same filters, and offset zero.'
@@ -350,7 +358,10 @@ export const getVotesTool = tool('chparl_get_votes', {
           ? undefined
           : await getVote(input.voteId, input.language, workflow);
       if (input.voteId !== undefined && !vote) {
-        ctx.enrich({ effectiveFilters: filters });
+        ctx.enrich({
+          effectiveFilters: filters,
+          ...(resolvedLimit?.notice !== undefined && { notice: resolvedLimit.notice }),
+        });
         return {
           ...base,
           found: false,
@@ -405,7 +416,7 @@ export const getVotesTool = tool('chparl_get_votes', {
       );
       const members = result.items;
       const notice = joinNotices(
-        clampNotice(requestedLimit, paging.limit),
+        resolvedLimit?.notice,
         members.length === 0 && emptyMemberNotice(filters, result.totalCount),
       );
       ctx.enrich({

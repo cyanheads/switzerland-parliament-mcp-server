@@ -6,6 +6,7 @@
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { resetServerConfig } from '@/config/server-config.js';
 import { getMemberTool } from '@/mcp-server/tools/definitions/get-member.tool.js';
 import { searchMembersTool } from '@/mcp-server/tools/definitions/search-members.tool.js';
 import {
@@ -22,18 +23,25 @@ import {
 } from '../../helpers/member-fixtures.js';
 import {
   decodeParliamentMarkdown,
+  inputSchemaProperties,
   parliamentHttp,
   resultBytes,
   textContent,
+  validationErrorSurfaces,
 } from '../../helpers/parliament.js';
 
 let http: ReturnType<typeof parliamentHttp>;
 beforeEach(() => {
+  resetServerConfig();
   http = parliamentHttp(() => {
     throw new Error('Unexpected Parliament request.');
   });
 });
-afterEach(() => http.restore());
+afterEach(() => {
+  http.restore();
+  vi.unstubAllEnvs();
+  resetServerConfig();
+});
 
 function serveRows(rows: readonly object[], person: object | undefined = personRow()) {
   http.reset();
@@ -231,6 +239,48 @@ describe('chparl_search_members', () => {
       expect(textContent(result)).not.toContain('matched every word');
     }
   });
+
+  it('keeps multi-word member searches within the 2,048-byte URL limit at both limit 100 and limit 1000', async () => {
+    // 11 words padded to hit the exact 2,048-byte ($top=100) / 2,049-byte ($top=1000) seam
+    // as partyId grows across 1..3 digits (2,046/2,047 -> 2,047/2,048 -> 2,048/2,049).
+    const baseQuery = [
+      ...Array.from({ length: 10 }, (_, i) => `w${i}`),
+      `w10${'x'.repeat(34)}`,
+    ].join(' ');
+    const modes: Array<{ partyId: string; limit: number; literal: boolean; bytes: number }> = [];
+    for (const partyId of ['1', '10', '100']) {
+      for (const limit of [100, 1000] as const) {
+        serveRows([memberRow()]);
+        const result = await runToolContract(searchMembersTool, {
+          query: baseQuery,
+          partyId,
+          limit,
+          offset: Number.MAX_SAFE_INTEGER,
+        });
+        expect(result.isError).not.toBe(true);
+        const url = new URL(http.calls[0]?.request.url ?? '');
+        const bytes = url.search.length - 1;
+        expect(bytes).toBeLessThanOrEqual(2048);
+        expect(url.searchParams.get('$top')).toBe(String(limit));
+        const filter = url.searchParams.get('$filter') ?? '';
+        modes.push({
+          partyId,
+          limit,
+          literal: filter.includes(`substringof('${baseQuery}',FirstName)`),
+          bytes,
+        });
+      }
+    }
+    expect(modes).toEqual([
+      { partyId: '1', limit: 100, literal: false, bytes: 2046 },
+      { partyId: '1', limit: 1000, literal: false, bytes: 2047 },
+      { partyId: '10', limit: 100, literal: false, bytes: 2047 },
+      { partyId: '10', limit: 1000, literal: false, bytes: 2048 },
+      { partyId: '100', limit: 100, literal: true, bytes: expect.any(Number) },
+      { partyId: '100', limit: 1000, literal: true, bytes: expect.any(Number) },
+    ]);
+  });
+
   it.each([
     [undefined, {}, "Language eq 'DE' and (Active eq true)"],
     ['current', {}, "Language eq 'DE' and (Active eq true)"],
@@ -385,9 +435,9 @@ describe('chparl_search_members', () => {
       expect(result.structuredContent).toMatchObject({
         members: [],
         returnedCount: 0,
-        effectiveLimit: 100,
+        effectiveLimit: 1000,
         hasMore: false,
-        notice: expect.stringContaining('clamped to 100'),
+        notice: expect.stringContaining('clamped to 1000'),
         totalCount: offset === 0 ? 0 : 1,
       });
       expect(result.structuredContent).not.toHaveProperty('nextOffset');
@@ -442,41 +492,47 @@ describe('chparl_search_members', () => {
     expectMemberParity(last);
   });
 
-  it('returns a full 100-record page of large names, then the short last page and the past-end offset', async () => {
-    const name = `<p>${'原'.repeat(180)}\r\n\tZoë \\ ${'`'.repeat(4)}</p>`;
-    const rows = Array.from({ length: 150 }, (_, index) =>
+  it('returns a full 1,000-record page of large names, then the short last page and the past-end offset', async () => {
+    const name = `<p>${'原'.repeat(20)}\r\n\tZoë \\ ${'`'.repeat(4)}</p>`;
+    const rows = Array.from({ length: 1050 }, (_, index) =>
       memberRow({ ID: index + 1, OfficialName: `${name}${index}` }),
     );
     serveRows(rows);
     const delivered: (string | undefined)[] = [];
     for (const [offset, size, nextOffset] of [
-      [0, 100, 100],
-      [100, 50, undefined],
+      [0, 1000, 1000],
+      [1000, 50, undefined],
     ] as const) {
-      const result = await runToolContract(searchMembersTool, { limit: 100, offset });
+      const result = await runToolContract(searchMembersTool, { limit: 1000, offset });
       const output = searchMembersTool.output.parse(result.structuredContent);
       expect(output.members).toHaveLength(size);
       expect(result.structuredContent).toMatchObject({
         returnedCount: size,
-        totalCount: 150,
-        effectiveLimit: 100,
+        totalCount: 1050,
+        effectiveLimit: 1000,
         hasMore: nextOffset !== undefined,
         ...(nextOffset !== undefined && { nextOffset }),
       });
-      if (nextOffset === undefined)
+      if (nextOffset === undefined) {
         expect(result.structuredContent).not.toHaveProperty('nextOffset');
+        expectMemberParity(result);
+      } else {
+        const text = textContent(result);
+        expect(text).toContain('**effectiveLimit:** 1000');
+        expect(text).toContain(JSON.stringify(`${name}0`));
+        expect(text).toContain(JSON.stringify(`${name}999`));
+      }
       expect(result.structuredContent).not.toHaveProperty('notice');
       expect(resultBytes(result)).toBeGreaterThan(24_000);
-      expectMemberParity(result);
       delivered.push(...output.members.map((row) => row.officialName));
     }
     expect(delivered).toEqual(rows.map((row) => row.OfficialName));
 
-    const past = await runToolContract(searchMembersTool, { limit: 100, offset: 150 });
+    const past = await runToolContract(searchMembersTool, { limit: 1000, offset: 1050 });
     expect(past.structuredContent).toMatchObject({
       members: [],
       returnedCount: 0,
-      totalCount: 150,
+      totalCount: 1050,
       hasMore: false,
       notice: expect.stringContaining('past the last matching member record'),
     });
@@ -694,11 +750,11 @@ describe('chparl_search_members committee rosters', () => {
     expect(result.structuredContent).toMatchObject({
       members: [],
       committeeFound: true,
-      effectiveLimit: 100,
+      effectiveLimit: 1000,
       totalCount: 0,
     });
     const { notice } = result.structuredContent as { notice: string };
-    expect(notice.startsWith('Requested limit 10000 was clamped to 100. ')).toBe(true);
+    expect(notice.startsWith('Requested limit 10000 was clamped to 1000. ')).toBe(true);
     expect(notice).toContain('This committee exists but has no published members');
     expect(notice).toContain('Pass asOf');
     expect(notice).not.toContain('membership');
@@ -1216,10 +1272,10 @@ describe('chparl_get_member', () => {
         found: true,
         [field]: [],
         returnedCount: 0,
-        effectiveLimit: 100,
+        effectiveLimit: 1000,
         totalCount: 1,
         hasMore: false,
-        notice: expect.stringContaining('clamped to 100'),
+        notice: expect.stringContaining('clamped to 1000'),
       });
       expect(result.structuredContent).not.toHaveProperty('nextOffset');
       expect(textContent(result)).toContain(
@@ -1231,7 +1287,7 @@ describe('chparl_get_member', () => {
       const empty = await runToolContract(getMemberTool, {
         personNumber: '91',
         section,
-        limit: 101,
+        limit: 1001,
       });
       expect(empty.structuredContent).toMatchObject({
         found: true,
@@ -1240,7 +1296,7 @@ describe('chparl_get_member', () => {
         returnedCount: 0,
         hasMore: false,
       });
-      expect(textContent(empty)).toContain('clamped to 100');
+      expect(textContent(empty)).toContain('clamped to 1000');
       if (section === 'interests') {
         expect(empty.structuredContent).toMatchObject({
           notice: expect.stringContaining('former members'),
@@ -1527,7 +1583,8 @@ describe('chparl_get_member', () => {
 describe('member tool failure contracts', () => {
   it.each([
     { tool: searchMembersTool, input: { limit: 0 } },
-    { tool: searchMembersTool, input: { limit: 10_001 } },
+    { tool: searchMembersTool, input: { limit: -1 } },
+    { tool: searchMembersTool, input: { limit: 1.5 } },
     { tool: searchMembersTool, input: { offset: -1 } },
     { tool: searchMembersTool, input: { offset: Number.MAX_SAFE_INTEGER + 1 } },
     { tool: searchMembersTool, input: { language: 'en' } },
@@ -1550,7 +1607,9 @@ describe('member tool failure contracts', () => {
     { tool: getMemberTool, input: { personNumber: '2147483648' } },
     { tool: getMemberTool, input: { personNumber: '91', section: 'unknown' } },
     { tool: getMemberTool, input: { personNumber: '91', section: 'interests', offset: -1 } },
-    { tool: getMemberTool, input: { personNumber: '91', section: 'interests', limit: 10_001 } },
+    { tool: getMemberTool, input: { personNumber: '91', section: 'interests', limit: 0 } },
+    { tool: getMemberTool, input: { personNumber: '91', section: 'interests', limit: -1 } },
+    { tool: getMemberTool, input: { personNumber: '91', section: 'interests', limit: 1.5 } },
   ])('rejects invalid input $input before I/O', async ({ tool, input }) => {
     const result = await runToolContract<Parameters<typeof runToolContract>[0]>(tool, input);
     expect(result.structuredContent).toMatchObject({
@@ -1632,4 +1691,179 @@ describe('member tool failure contracts', () => {
       expect(http.calls).toHaveLength(1);
     },
   );
+
+  it('explains malformed council, asOf, and numeric ID inputs without regex syntax and keeps JSON Schema patterns', async () => {
+    const cases = [
+      {
+        tool: searchMembersTool,
+        input: { council: 'Bundesrat' },
+        expected:
+          'Use N (Nationalrat) or S (Ständerat); NR, CN, SR, CE, CS and the German, French, and Italian council names are also accepted.',
+      },
+      {
+        tool: searchMembersTool,
+        input: { committeeId: '12', asOf: '2024-03-03T12:00:00Z' },
+        expected:
+          'Use YYYY-MM-DD, or a date-time as this server returns one (such as 2014-03-03T00:00:00.000), without Z.',
+      },
+      {
+        tool: searchMembersTool,
+        input: { committeeId: '12', asOf: '2024-03-03T12:00:00.000+02:00extra' },
+        expected:
+          'Use YYYY-MM-DD, or a date-time as this server returns one (such as 2014-03-03T00:00:00.000), without Z.',
+      },
+      {
+        tool: searchMembersTool,
+        input: { committeeId: '12', asOf: '2023-02-29' },
+        expected: 'Not a calendar day.',
+      },
+      {
+        tool: searchMembersTool,
+        input: { cantonId: 'ZH' },
+        expected: 'Use a positive numeric ID without leading zeros.',
+      },
+      {
+        tool: getMemberTool,
+        input: { personNumber: 'Hegglin' },
+        expected: 'Use a positive numeric ID without leading zeros.',
+      },
+      {
+        tool: getMemberTool,
+        input: { personNumber: '   ' },
+        expected: 'Use a positive numeric ID without leading zeros.',
+      },
+      {
+        tool: getMemberTool,
+        input: { personNumber: '2147483648' },
+        expected: 'Identifier exceeds the signed Int32 range.',
+      },
+    ];
+    for (const { tool, input, expected } of cases) {
+      const result = await runToolContract<Parameters<typeof runToolContract>[0]>(tool, input);
+      const surfaces = validationErrorSurfaces(result);
+      expect(surfaces.code).toBe(JsonRpcErrorCode.InvalidParams);
+      for (const surface of [surfaces.text, surfaces.message, surfaces.hint]) {
+        expect(surface).toContain(expected);
+        expect(surface).not.toContain('must match pattern');
+        expect(surface).not.toMatch(/\/\^/);
+      }
+    }
+    const searchProperties = inputSchemaProperties(searchMembersTool.input);
+    expect(searchProperties.asOf?.maxLength).toBe(29);
+    expect(searchProperties.asOf?.pattern).toBe(
+      '^\\d{4}-\\d{2}-\\d{2}(?:T(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d{1,3})?(?:[+-](?:[01]\\d|2[0-3]):[0-5]\\d)?)?$',
+    );
+    expect(searchProperties.council?.pattern).toMatch(/^\^\(\?:/);
+    for (const key of ['committeeId', 'cantonId', 'partyId', 'groupId']) {
+      expect(searchProperties[key]?.pattern, key).toBe('^[1-9]\\d*$');
+    }
+    expect(inputSchemaProperties(getMemberTool.input).personNumber?.pattern).toBe('^[1-9]\\d*$');
+    expect(http.calls).toHaveLength(0);
+  });
+
+  it('clamps 10001 and 1e20 on both member tools and enforces strict schema and pre-I/O rejection under CHPARL_CLAMP_LIMITS=false', async () => {
+    expect(inputSchemaProperties(searchMembersTool.input).limit).toMatchObject({
+      type: 'integer',
+      minimum: 1,
+      default: 20,
+    });
+    expect(inputSchemaProperties(searchMembersTool.input).limit).not.toHaveProperty('maximum');
+    expect(inputSchemaProperties(getMemberTool.input).limit).toMatchObject({
+      type: 'integer',
+      minimum: 1,
+    });
+    expect(inputSchemaProperties(getMemberTool.input).limit).not.toHaveProperty('maximum');
+
+    for (const requested of [10_001, 1e20]) {
+      const expectedNotice = `Requested limit ${requested} was clamped to 1000.`;
+      serveRows([memberRow()]);
+      const searchResult = await runToolContract(searchMembersTool, { limit: requested });
+      expect(searchResult.isError).not.toBe(true);
+      expect(searchResult.structuredContent).toMatchObject({
+        effectiveLimit: 1000,
+        notice: expectedNotice,
+      });
+      expect(textContent(searchResult)).toContain(expectedNotice);
+      expect(new URL(http.calls[0]?.request.url ?? '').searchParams.get('$top')).toBe('1000');
+
+      serveRows([committeeRow()]);
+      const profileResult = await runToolContract(getMemberTool, {
+        personNumber: '91',
+        section: 'committees',
+        limit: requested,
+      });
+      expect(profileResult.isError).not.toBe(true);
+      expect(profileResult.structuredContent).toMatchObject({
+        effectiveLimit: 1000,
+        notice: expectedNotice,
+      });
+      expect(textContent(profileResult)).toContain(expectedNotice);
+      expect(new URL(http.calls[1]?.request.url ?? '').searchParams.get('$top')).toBe('1000');
+    }
+
+    vi.stubEnv('CHPARL_CLAMP_LIMITS', 'false');
+    resetServerConfig();
+    expect(inputSchemaProperties(searchMembersTool.input).limit).toMatchObject({
+      type: 'integer',
+      minimum: 1,
+      maximum: 1000,
+      default: 20,
+    });
+    expect(inputSchemaProperties(getMemberTool.input).limit).toMatchObject({
+      type: 'integer',
+      minimum: 1,
+      maximum: 1000,
+    });
+
+    http.reset();
+    for (const result of [
+      await runToolContract(searchMembersTool, { limit: 1001 }),
+      await runToolContract(getMemberTool, {
+        personNumber: '999999',
+        section: 'committees',
+        limit: 1001,
+      }),
+    ]) {
+      expect(result.isError).toBe(true);
+      const err = validationErrorSurfaces(result);
+      expect(err.code).toBe(JsonRpcErrorCode.InvalidParams);
+      expect(err.message).toContain('1000');
+      expect(err.text).toContain('1000');
+    }
+    const overviewLimit = await runToolContract(getMemberTool, {
+      personNumber: '91',
+      section: 'overview',
+      limit: 20,
+    });
+    expect(overviewLimit.structuredContent).toMatchObject({
+      error: { data: { reason: 'incompatible_fields' } },
+    });
+    expect(http.calls).toHaveLength(0);
+
+    serveRows([memberRow()]);
+    const allowedSearch = await runToolContract(searchMembersTool, { limit: 1000 });
+    expect(allowedSearch.isError).not.toBe(true);
+    expect(new URL(http.calls[0]?.request.url ?? '').searchParams.get('$top')).toBe('1000');
+  });
+
+  it('retains the limit clamp notice on missing-person section lookups', async () => {
+    http.reset();
+    http.route({
+      match: () => true,
+      respond: Response.json({ d: { results: [], __count: '0' } }),
+    });
+    const missing = await runToolContract(getMemberTool, {
+      personNumber: '91',
+      section: 'committees',
+      limit: 10_001,
+    });
+    expect(missing.isError).not.toBe(true);
+    expect(missing.structuredContent).toMatchObject({
+      found: false,
+      section: 'committees',
+      effectiveFilters: { limit: 1000, offset: 0 },
+      notice: 'Requested limit 10001 was clamped to 1000.',
+    });
+    expect(textContent(missing)).toContain('Requested limit 10001 was clamped to 1000.');
+  });
 });

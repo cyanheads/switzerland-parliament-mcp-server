@@ -8,6 +8,7 @@ import { createMockContext } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { MemberSearchFilters } from '@/services/parliament/member-model.js';
 import { MemberService } from '@/services/parliament/member-service.js';
+import { MAX_SOURCE_SKIP } from '@/services/parliament/odata-client.js';
 import { withWorkflow } from '@/services/parliament/workflow.js';
 import {
   committeeHistoryRow,
@@ -515,6 +516,34 @@ describe('MemberService', () => {
       }),
     ).rejects.toMatchObject({ code: JsonRpcErrorCode.SerializationError });
     expect(http.calls).toHaveLength(1);
+  });
+
+  it('falls back to whole-query matching consistently when a 2-word query crosses 2048 bytes at limit 1000', async () => {
+    http = parliamentHttp(() => Response.json({ d: { results: [], __count: '0' } }));
+    // 448-char two-word query measures 2,048 bytes at $top=100 and 2,049 bytes at $top=1000
+    // when $skip=MAX_SOURCE_SKIP.
+    const boundaryQuery = `${'a'.repeat(446)} b`;
+
+    const at1000 = await search({
+      membership: 'all',
+      query: boundaryQuery,
+      limit: 1000,
+      offset: MAX_SOURCE_SKIP,
+    });
+    expect(at1000.literalNameMatch).toBe(true);
+    expect(new URL(http.calls[0]?.request.url ?? '').searchParams.get('$top')).toBe('1000');
+    expect(new URL(http.calls[0]?.request.url ?? '').searchParams.get('$filter')).toBe(
+      `Language eq 'DE' and ((substringof('${boundaryQuery}',FirstName) or substringof('${boundaryQuery}',LastName) or substringof('${boundaryQuery}',OfficialName)))`,
+    );
+
+    const at100 = await search({
+      membership: 'all',
+      query: boundaryQuery,
+      limit: 100,
+      offset: MAX_SOURCE_SKIP,
+    });
+    expect(at100.literalNameMatch).toBe(true);
+    expect(new URL(http.calls[1]?.request.url ?? '').searchParams.get('$top')).toBe('100');
   });
 });
 

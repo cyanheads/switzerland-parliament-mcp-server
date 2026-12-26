@@ -7,13 +7,16 @@ import { z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { resetServerConfig } from '@/config/server-config.js';
 import { searchTranscriptsTool } from '@/mcp-server/tools/definitions/search-transcripts.tool.js';
 import { TranscriptSchema } from '@/services/parliament/transcript-model.js';
 import {
   decodeParliamentMarkdown,
+  inputSchemaProperties,
   parliamentHttp,
   resultBytes,
   textContent,
+  validationErrorSurfaces,
 } from '../../helpers/parliament.js';
 import {
   marriageSpeechRows,
@@ -36,6 +39,7 @@ let http: ReturnType<typeof parliamentHttp>;
 let rows: Record<string, unknown>[];
 let mappings: Record<string, unknown>[];
 beforeEach(() => {
+  resetServerConfig();
   rows = [transcriptRow];
   mappings = [];
   http = parliamentHttp((request) => {
@@ -55,6 +59,8 @@ beforeEach(() => {
 afterEach(() => {
   http.restore();
   vi.useRealTimers();
+  vi.unstubAllEnvs();
+  resetServerConfig();
 });
 
 /** Serve passage pages from `rows` and answer every SubjectBusiness lookup with `lookup`. */
@@ -113,15 +119,16 @@ describe('chparl_search_transcripts', () => {
       { ...transcriptRow, ID: '3', Subjects: { Meetings: { PublicationStatus: 'draft' } } },
       { ...transcriptRow, ID: '4', Subjects: null },
     ];
-    const result = await runToolContract(searchTranscriptsTool, { subjectId, limit: 101 });
+    const result = await runToolContract(searchTranscriptsTool, { subjectId, limit: 1001 });
     const page = WireSchema.parse(result.structuredContent);
+    expect(page.effectiveLimit).toBe(1000);
     expect(page.transcripts[0]?.modifiedAt).toBe('1970-01-01T00:00:00.123');
     expect(page.transcripts[0]).not.toHaveProperty('publicationStatus');
     expect(page.transcripts[1]?.publicationStatus).toBe(' Editor ');
     expect(page.transcripts[1]).not.toHaveProperty('modifiedAt');
     expect(page.transcripts[3]).not.toHaveProperty('publicationStatus');
     expect(page.notice).toContain('draft Bulletin');
-    expect(page.notice).toContain('clamped');
+    expect(page.notice).toContain('clamped to 1000');
     expectVoteParity(result);
     const first = await runToolContract(searchTranscriptsTool, { subjectId, limit: 2 });
     expect(first.structuredContent).not.toHaveProperty('notice');
@@ -456,32 +463,76 @@ describe('chparl_search_transcripts', () => {
   });
 
   it.each([
-    { includeText: false, max: 100, count: 105 },
-    { includeText: true, max: 10, count: 15 },
+    { includeText: false, max: 1000, count: 1005 },
+    { includeText: true, max: 300, count: 305 },
   ])(
-    'requests the includeText=$includeText maximum and returns a full page',
+    'requests the includeText=$includeText maximum and walks full clamped pages to past the end',
     async ({ includeText, max, count }) => {
-      rows = Array.from({ length: count }, (_, i) => ({ ID: String(1000 + i), Language: 'DE' }));
-      const result = await runToolContract(searchTranscriptsTool, {
+      rows = Array.from({ length: count }, (_, i) => ({
+        ID: String(1000 + i),
+        Language: 'DE',
+        ...(includeText && { Text: `<p>Passage ${i}</p>` }),
+      }));
+      const first = await runToolContract(searchTranscriptsTool, {
         sessionId: '50',
         includeText,
-        limit: 10_000,
+        limit: 10_001,
       });
-      expect(result.structuredContent).toMatchObject({
+      expect(first.structuredContent).toMatchObject({
         effectiveLimit: max,
         totalCount: count,
         returnedCount: max,
         hasMore: true,
         nextOffset: max,
-        notice: expect.stringContaining(`clamped to ${max}`),
+        notice: `Requested limit 10001 was clamped to ${max}.`,
       });
-      expect(
-        searchTranscriptsTool.output
-          .parse(result.structuredContent)
-          .transcripts.map((passage) => passage.transcriptId),
-      ).toEqual(rows.slice(0, max).map((row) => row.ID));
+      const firstPassages = searchTranscriptsTool.output.parse(first.structuredContent).transcripts;
+      expect(firstPassages.map((passage) => passage.transcriptId)).toEqual(
+        rows.slice(0, max).map((row) => row.ID),
+      );
       expect(new URL(http.calls[0]?.request.url ?? '').searchParams.get('$top')).toBe(String(max));
-      expectVoteParity(result);
+      const firstText = textContent(first);
+      expect(firstText).toContain(`Requested limit 10001 was clamped to ${max}.`);
+      expect(firstText).toContain(String(1000));
+      expect(firstText).toContain(String(1000 + max - 1));
+
+      const second = await runToolContract(searchTranscriptsTool, {
+        sessionId: '50',
+        includeText,
+        limit: max,
+        offset: max,
+      });
+      expect(second.structuredContent).toMatchObject({
+        effectiveLimit: max,
+        totalCount: count,
+        returnedCount: count - max,
+        hasMore: false,
+      });
+      expect(second.structuredContent).not.toHaveProperty('nextOffset');
+      expect(second.structuredContent).not.toHaveProperty('notice');
+      expectVoteParity(second);
+      const secondPassages = searchTranscriptsTool.output.parse(
+        second.structuredContent,
+      ).transcripts;
+      expect([...firstPassages, ...secondPassages].map((passage) => passage.transcriptId)).toEqual(
+        rows.map((row) => row.ID),
+      );
+
+      const past = await runToolContract(searchTranscriptsTool, {
+        sessionId: '50',
+        includeText,
+        limit: max,
+        offset: count,
+      });
+      expect(past.structuredContent).toMatchObject({
+        transcripts: [],
+        returnedCount: 0,
+        totalCount: count,
+        hasMore: false,
+        notice: expect.stringContaining('offset:0'),
+      });
+      expect(past.structuredContent).not.toHaveProperty('nextOffset');
+      expectVoteParity(past);
     },
   );
 
@@ -576,7 +627,7 @@ describe('chparl_search_transcripts', () => {
       returnedCount: 0,
       hasMore: false,
     });
-    expect(textContent(empty)).toContain('clamped to 100');
+    expect(textContent(empty)).toContain('clamped to 1000');
     expect(textContent(empty)).toContain('No Bulletin passages matched');
     rows = [transcriptRow];
     const past = await runToolContract(searchTranscriptsTool, { sessionId: '50', offset: 1 });
@@ -658,7 +709,8 @@ describe('chparl_search_transcripts', () => {
     { sessionId: '006x' },
     { sessionId: '0061', council: 'XX' },
     { sessionId: '50', limit: 0 },
-    { sessionId: '50', limit: 10_001 },
+    { sessionId: '50', limit: -1 },
+    { sessionId: '50', limit: 1.5 },
     { sessionId: '50', offset: -1 },
     { sessionId: '50', offset: Number.MAX_SAFE_INTEGER + 1 },
     { sessionId: '50', dateFrom: '2026-02-30' },
@@ -1072,7 +1124,7 @@ describe('chparl_search_transcripts subjectBusinesses', () => {
       searchTranscriptsTool.output.parse(resolved.structuredContent).transcripts,
     );
     const notice = WireSchema.parse(degraded.structuredContent).notice;
-    expect(notice).toContain('clamped to 100');
+    expect(notice).toContain('clamped to 1000');
     expect(notice).toContain('subjectBusinesses is omitted');
     expect(textContent(degraded)).toContain('subjectBusinesses is omitted');
     expect(lookupUrls()).toHaveLength(2);
@@ -1281,7 +1333,7 @@ describe('chparl_search_transcripts type', () => {
     const scope = { sessionId: '5211', council: 'S', type: 2 };
     const walk = [];
     for (const paging of [
-      { limit: 10_000 },
+      { limit: 100 },
       { limit: 100, offset: 100 },
       { limit: 100, offset: 200 },
       { offset: 225 },
@@ -1321,8 +1373,8 @@ describe('chparl_search_transcripts type', () => {
       totalCount: 225,
       hasMore: true,
       nextOffset: 100,
-      notice: expect.stringContaining('clamped to 100'),
     });
+    expect(walk[0]?.structuredContent).not.toHaveProperty('notice');
     expect(walk[1]?.structuredContent).toMatchObject({
       returnedCount: 100,
       totalCount: 225,
@@ -1353,6 +1405,18 @@ describe('chparl_search_transcripts type', () => {
       );
       expectVoteParity(result);
     }
+
+    // With the 1,000-row cap, a clamped request delivers all 225 announcements in one page.
+    const single = await runToolContract(searchTranscriptsTool, { ...scope, limit: 10_000 });
+    expect(single.structuredContent).toMatchObject({
+      returnedCount: 225,
+      effectiveLimit: 1000,
+      totalCount: 225,
+      hasMore: false,
+      notice: 'Requested limit 10000 was clamped to 1000.',
+    });
+    expect(single.structuredContent).not.toHaveProperty('nextOffset');
+    expect(textContent(single)).toContain('Requested limit 10000 was clamped to 1000.');
   });
 
   it('conjoins type with a subject, speaker, session, council, dates, and text query', async () => {
@@ -1417,5 +1481,140 @@ describe('chparl_search_transcripts type', () => {
     expect(unfiltered.structuredContent).not.toHaveProperty('effectiveFilters.type');
     expectVoteParity(announcements);
     expectVoteParity(speeches);
+  });
+
+  it('explains malformed transcript identifiers, sessionId, and council without regex syntax and keeps JSON Schema patterns', async () => {
+    const cases = [
+      {
+        input: { sessionId: '5202', council: 'Bundesrat' },
+        expected:
+          'Use N (Nationalrat) or S (Ständerat); NR, CN, SR, CE, CS and the German, French, and Italian council names are also accepted.',
+      },
+      {
+        input: { businessId: '23-073' },
+        expected:
+          'Use an eight-digit business ID (such as 20230073) or a published short number (such as 23.073); use chparl_search_business to find one.',
+      },
+      {
+        input: { subjectId: 'abc' },
+        expected: 'Use a positive numeric ID without leading zeros.',
+      },
+      {
+        input: { transcriptId: '01' },
+        expected: 'Use a positive numeric ID without leading zeros.',
+      },
+      {
+        input: { personNumber: 'Hegglin' },
+        expected: 'Use a positive numeric ID without leading zeros.',
+      },
+      {
+        input: { sessionId: 'S5202' },
+        expected: 'Use the published numeric session code, such as 5202 or 0061.',
+      },
+      {
+        input: { sessionId: '0000' },
+        expected: 'Use the published numeric session code, such as 5202 or 0061.',
+      },
+      {
+        input: { transcriptId: '9223372036854775808' },
+        expected: 'Identifier exceeds the signed Int64 range.',
+      },
+      {
+        input: { sessionId: '02147483648' },
+        expected: 'Session exceeds the signed Int32 range.',
+      },
+    ];
+    for (const { input, expected } of cases) {
+      const result = await runToolContract(searchTranscriptsTool, input);
+      const surfaces = validationErrorSurfaces(result);
+      expect(surfaces.code).toBe(JsonRpcErrorCode.InvalidParams);
+      for (const surface of [surfaces.text, surfaces.message, surfaces.hint]) {
+        expect(surface).toContain(expected);
+        expect(surface).not.toContain('must match pattern');
+        expect(surface).not.toMatch(/\/\^/);
+      }
+    }
+    const properties = inputSchemaProperties(searchTranscriptsTool.input);
+    expect(properties.businessId?.pattern).toBe('^(?:[1-9]\\d{7}|\\d{2}\\.\\d{3,4})$');
+    expect(properties.sessionId?.pattern).toBe('^0*[1-9]\\d*$');
+    expect(properties.council?.pattern).toMatch(/^\^\(\?:/);
+    for (const key of ['subjectId', 'transcriptId', 'personNumber']) {
+      expect(properties[key]?.pattern, key).toBe('^[1-9]\\d*$');
+    }
+    expect(http.calls).toHaveLength(0);
+  });
+
+  it('clamps 10001 and 1e20 per mode cap and enforces strict schema and pre-I/O rejection under CHPARL_CLAMP_LIMITS=false', async () => {
+    const limitSchema = () => inputSchemaProperties(searchTranscriptsTool.input).limit;
+
+    expect(limitSchema()).toMatchObject({ type: 'integer', minimum: 1 });
+    expect(limitSchema()).not.toHaveProperty('maximum');
+
+    rows = [];
+    for (const [input, cap] of [
+      [{ sessionId: '50', limit: 10_001 }, 1000],
+      [{ sessionId: '50', limit: 1e20 }, 1000],
+      [{ sessionId: '50', includeText: true, limit: 10_001 }, 300],
+      [{ sessionId: '50', includeText: true, limit: 1e20 }, 300],
+    ] as const) {
+      const result = await runToolContract(searchTranscriptsTool, input);
+      expect(result.isError).not.toBe(true);
+      const expectedNotice = `Requested limit ${input.limit} was clamped to ${cap}.`;
+      expect(result.structuredContent).toMatchObject({
+        effectiveLimit: cap,
+        notice: expect.stringContaining(expectedNotice),
+      });
+      expect(textContent(result)).toContain(expectedNotice);
+    }
+
+    vi.stubEnv('CHPARL_CLAMP_LIMITS', 'false');
+    resetServerConfig();
+    expect(limitSchema()).toMatchObject({ type: 'integer', minimum: 1, maximum: 1000 });
+
+    const callsBefore = http.calls.length;
+    const metaRejected = await runToolContract(searchTranscriptsTool, {
+      sessionId: '50',
+      limit: 1001,
+    });
+    expect(metaRejected.isError).toBe(true);
+    const metaErr = validationErrorSurfaces(metaRejected);
+    expect(metaErr.code).toBe(JsonRpcErrorCode.InvalidParams);
+    expect(metaErr.message).toContain('1000');
+    expect(metaErr.text).toContain('1000');
+
+    const fullTextRejected = await runToolContract(searchTranscriptsTool, {
+      sessionId: '50',
+      includeText: true,
+      limit: 301,
+    });
+    expect(fullTextRejected.isError).toBe(true);
+    const fullTextErr = validationErrorSurfaces(fullTextRejected);
+    expect(fullTextErr.code).toBe(JsonRpcErrorCode.ValidationError);
+    expect(fullTextErr.message).toContain('300');
+    expect(fullTextErr.text).toContain('300');
+
+    const exactLimit = await runToolContract(searchTranscriptsTool, {
+      transcriptId,
+      limit: 20,
+    });
+    expect(exactLimit.structuredContent).toMatchObject({
+      error: { data: { reason: 'incompatible_fields' } },
+    });
+    expect(http.calls).toHaveLength(callsBefore);
+
+    const allowedMeta = await runToolContract(searchTranscriptsTool, {
+      sessionId: '50',
+      limit: 1000,
+    });
+    expect(allowedMeta.isError).not.toBe(true);
+    expect(new URL(http.calls.at(-1)?.request.url ?? '').searchParams.get('$top')).toBe('1000');
+
+    const allowedFullText = await runToolContract(searchTranscriptsTool, {
+      sessionId: '50',
+      includeText: true,
+      limit: 300,
+    });
+    expect(allowedFullText.isError).not.toBe(true);
+    expect(new URL(http.calls.at(-1)?.request.url ?? '').searchParams.get('$top')).toBe('300');
   });
 });

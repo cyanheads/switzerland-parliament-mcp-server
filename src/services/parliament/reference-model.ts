@@ -106,8 +106,8 @@ export const ReferenceFiltersSchema = z
       .number()
       .int()
       .positive()
-      .max(100)
-      .describe('Effective maximum entries requested from the source, capped at 100.'),
+      .max(1000)
+      .describe('Effective maximum entries requested from the source, capped at 1000.'),
     offset: z.number().int().nonnegative().describe('Requested starting row.'),
   })
   .describe('Normalized reference filters and resolved paging defaults.');

@@ -20,8 +20,8 @@ import {
   ReferenceTopicSchema,
 } from '@/services/parliament/reference-model.js';
 import { withWorkflow } from '@/services/parliament/workflow.js';
+import { PARLIAMENT_MAX_PAGE_SIZE, pageLimitSchema, resolvePageLimit } from '../page-limit.js';
 import {
-  clampNotice,
   fieldTrailer,
   formatParliamentResult,
   isPastEnd,
@@ -39,7 +39,7 @@ const EnrichmentSchema = z.object({
     .number()
     .int()
     .positive()
-    .max(100)
+    .max(PARLIAMENT_MAX_PAGE_SIZE)
     .describe('Effective row limit after clamping.'),
   totalCount: z
     .number()
@@ -111,13 +111,9 @@ export const listReferenceTool = tool('chparl_list_reference', {
     onDate: optionalString(IsoDaySchema).describe(
       'Sessions only: find sessions under way on this calendar day, YYYY-MM-DD, including their first and last days. Cannot be combined with dateFrom or dateTo.',
     ),
-    limit: z
-      .number()
-      .int()
-      .min(1)
-      .max(10_000)
+    limit: pageLimitSchema()
       .default(50)
-      .describe('Requested page size, default 50; values above 100 are clamped with a notice.'),
+      .describe('Requested page size, default 50; values above 1000 are clamped with a notice.'),
     offset: z
       .number()
       .int()
@@ -201,6 +197,13 @@ export const listReferenceTool = tool('chparl_list_reference', {
         },
       });
     }
+    const pageLimit = resolvePageLimit(
+      ctx,
+      'chparl_list_reference',
+      input.limit,
+      PARLIAMENT_MAX_PAGE_SIZE,
+      50,
+    );
     const filters = ReferenceFiltersSchema.parse({
       topic: input.topic,
       language: input.language,
@@ -208,7 +211,7 @@ export const listReferenceTool = tool('chparl_list_reference', {
       ...(input.dateFrom !== undefined && { dateFrom: input.dateFrom }),
       ...(input.dateTo !== undefined && { dateTo: input.dateTo }),
       ...(input.onDate !== undefined && { onDate: input.onDate }),
-      limit: Math.min(input.limit, 100),
+      limit: pageLimit.limit,
       offset: input.offset,
     });
     return withWorkflow(ctx, async (workflow) => {
@@ -217,7 +220,7 @@ export const listReferenceTool = tool('chparl_list_reference', {
         workflow,
       );
       const notice = joinNotices(
-        clampNotice(input.limit, filters.limit),
+        pageLimit.notice,
         items.length === 0 && emptyPageNotice(filters, isPastEnd(totalCount, filters.offset)),
       );
       ctx.enrich({

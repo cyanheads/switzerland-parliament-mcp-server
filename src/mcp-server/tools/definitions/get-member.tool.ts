@@ -20,8 +20,8 @@ import { Int32IdSchema, LanguageSchema } from '@/services/parliament/normalizati
 import type { ODataPage } from '@/services/parliament/odata-client.js';
 import { ProvenanceSchema, provenance } from '@/services/parliament/provenance.js';
 import { withWorkflow } from '@/services/parliament/workflow.js';
+import { PARLIAMENT_MAX_PAGE_SIZE, pageLimitSchema, resolvePageLimit } from '../page-limit.js';
 import {
-  clampNotice,
   completeResultBytes,
   fieldTrailer,
   formatParliamentResult,
@@ -84,7 +84,7 @@ const EnrichmentSchema = z.object({
     .number()
     .int()
     .positive()
-    .max(100)
+    .max(PARLIAMENT_MAX_PAGE_SIZE)
     .optional()
     .describe('Effective page size, present only for relationship sections.'),
   totalCount: z
@@ -131,14 +131,10 @@ export const getMemberTool = tool('chparl_get_member', {
     section: MemberSectionSchema.default('overview').describe(
       'overview (default), council_terms, committees, committee_history, or interests (declarations published now).',
     ),
-    limit: z
-      .number()
-      .int()
-      .min(1)
-      .max(10_000)
+    limit: pageLimitSchema()
       .optional()
       .describe(
-        'Relationship sections only: default 20, effective maximum 100 with notice. Omit for overview.',
+        'Relationship sections only: default 20, effective maximum 1000 with notice. Omit for overview.',
       ),
     offset: z
       .number()
@@ -174,8 +170,11 @@ export const getMemberTool = tool('chparl_get_member', {
   handler(input, ctx) {
     if (input.section === 'overview' && (input.limit !== undefined || input.offset !== undefined))
       throw ctx.fail('incompatible_fields');
-    const requestedLimit = input.limit ?? 20;
-    const paging = { limit: Math.min(requestedLimit, 100), offset: input.offset ?? 0 };
+    const resolvedLimit =
+      input.section === 'overview'
+        ? undefined
+        : resolvePageLimit(ctx, 'chparl_get_member', input.limit, PARLIAMENT_MAX_PAGE_SIZE, 20);
+    const paging = { limit: resolvedLimit?.limit ?? 20, offset: input.offset ?? 0 };
     const filters = MemberProfileFiltersSchema.parse({
       personNumber: input.personNumber,
       language: input.language,
@@ -185,7 +184,10 @@ export const getMemberTool = tool('chparl_get_member', {
     return withWorkflow(ctx, async (workflow) => {
       const person = await service.getPerson(filters.personNumber, filters.language, workflow);
       if (!person) {
-        ctx.enrich({ effectiveFilters: filters });
+        ctx.enrich({
+          effectiveFilters: filters,
+          ...(resolvedLimit?.notice !== undefined && { notice: resolvedLimit.notice }),
+        });
         return {
           found: false,
           section: filters.section,
@@ -231,7 +233,7 @@ export const getMemberTool = tool('chparl_get_member', {
             ? 'No declarations are published for this person in the current register. Entries for former members may disappear. An empty result does not mean the person never declared an interest.'
             : EMPTY_SECTION_NOTICE;
         const notice = joinNotices(
-          clampNotice(requestedLimit, paging.limit),
+          resolvedLimit?.notice,
           page.items.length === 0 &&
             (isPastEnd(page.totalCount, paging.offset)
               ? `The requested offset is past this profile section. Call chparl_get_member with personNumber=${filters.personNumber}, section=${filters.section}, language=${filters.language}, and offset=0.`

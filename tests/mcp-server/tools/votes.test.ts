@@ -5,9 +5,16 @@
 
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { resetServerConfig } from '@/config/server-config.js';
 import { getVotesTool } from '@/mcp-server/tools/definitions/get-votes.tool.js';
-import { parliamentHttp, resultBytes, textContent } from '../../helpers/parliament.js';
+import {
+  inputSchemaProperties,
+  parliamentHttp,
+  resultBytes,
+  textContent,
+  validationErrorSurfaces,
+} from '../../helpers/parliament.js';
 import { expectVoteParity, voteRow, voteSummary, votingRow } from '../../helpers/vote-fixtures.js';
 
 if (!getVotesTool.enrichment) throw new Error('Vote enrichment contract must be declared.');
@@ -17,6 +24,7 @@ let http: ReturnType<typeof parliamentHttp>;
 let members: Record<string, unknown>[];
 let votes: Record<string, unknown>[];
 beforeEach(() => {
+  resetServerConfig();
   members = [];
   votes = [voteRow];
   http = parliamentHttp((request) => {
@@ -34,11 +42,15 @@ beforeEach(() => {
     });
   });
 });
-afterEach(() => http.restore());
+afterEach(() => {
+  http.restore();
+  vi.unstubAllEnvs();
+  resetServerConfig();
+});
 
 describe('chparl_get_votes', () => {
   it('filters a selected vote before paging and counts only the delivered decisions', async () => {
-    members = Array.from({ length: 101 }, (_, i) => ({
+    members = Array.from({ length: 1001 }, (_, i) => ({
       ...votingRow(i + 1),
       ParlGroupCode: 'M-E',
       Decision: 2,
@@ -49,29 +61,32 @@ describe('chparl_get_votes', () => {
       voteId: '500',
       groupCode: ' m-e ',
       decisionCode: 2,
-      limit: 101,
+      limit: 1001,
     } as const;
     const first = await runToolContract(getVotesTool, input);
     expect(first.structuredContent).toMatchObject({
       effectiveFilters: { groupCode: 'M-E', decisionCode: 2 },
-      totalCount: 101,
-      returnedCount: 100,
-      nextOffset: 100,
+      totalCount: 1001,
+      returnedCount: 1000,
+      effectiveLimit: 1000,
+      nextOffset: 1000,
+      notice: 'Requested limit 1001 was clamped to 1000.',
       decisionCounts: {
         scope: 'page',
-        counts: [{ decisionCode: 2, count: 100, decisionTexts: ['Nein'] }],
+        counts: [{ decisionCode: 2, count: 1000, decisionTexts: ['Nein'] }],
       },
     });
-    expect(textContent(first)).toContain('clamped');
-    expectVoteParity(first);
-    const last = await runToolContract(getVotesTool, { ...input, offset: 100 });
+    expect(textContent(first)).toContain('Requested limit 1001 was clamped to 1000.');
+    expect(textContent(first)).toContain('Synthetic 1');
+    expect(textContent(first)).toContain('Synthetic 1000');
+    const last = await runToolContract(getVotesTool, { ...input, offset: 1000 });
     expect(last.structuredContent).toMatchObject({
       returnedCount: 1,
-      totalCount: 101,
+      totalCount: 1001,
       hasMore: false,
     });
     expectVoteParity(last);
-    const past = await runToolContract(getVotesTool, { ...input, offset: 101 });
+    const past = await runToolContract(getVotesTool, { ...input, offset: 1001 });
     expect(textContent(past)).toContain('past the last matching member decision');
     expectVoteParity(past);
     const reads = http.calls.filter((c) => c.request.url.includes('/Voting?'));
@@ -682,14 +697,14 @@ describe('chparl_get_votes', () => {
   });
 
   it.each([
-    ['votes', 'businessId', 50],
-    ['members', 'voteId', 100],
+    ['votes', 'businessId', 1000],
+    ['members', 'voteId', 1000],
   ] as const)(
     'requests the %s maximum and continues full clamped pages of large records to a short last page',
     async (mode, field, max) => {
-      const large = `<p>${'原'.repeat(300)}</p>`;
+      const large = `<p>${'原'.repeat(20)}</p>`;
       votes = Array.from({ length: max + 10 }, (_, i) => ({
-        ID: 600 - i,
+        ID: 2000 - i,
         Language: 'DE',
         BusinessNumber: 20991234,
         BusinessTitle: `${large} ${i}`,
@@ -700,7 +715,7 @@ describe('chparl_get_votes', () => {
         IdVote: 500,
         DecisionText: `${large} ${i}`,
       }));
-      const input = { mode, [field]: field === 'businessId' ? '20991234' : '500', limit: 10_000 };
+      const input = { mode, [field]: field === 'businessId' ? '20991234' : '500', limit: 10_001 };
       const first = await runToolContract(getVotesTool, input);
       expect(first.structuredContent).toMatchObject({
         effectiveLimit: max,
@@ -708,11 +723,14 @@ describe('chparl_get_votes', () => {
         totalCount: max + 10,
         hasMore: true,
         nextOffset: max,
-        notice: `Requested limit 10000 was clamped to ${max}.`,
+        notice: `Requested limit 10001 was clamped to ${max}.`,
       });
       expect(resultBytes(first)).toBeGreaterThan(24_000);
       expect(new URL(http.calls[1]?.request.url ?? '').searchParams.get('$top')).toBe(String(max));
-      expectVoteParity(first);
+      const firstText = textContent(first);
+      expect(firstText).toContain(`Requested limit 10001 was clamped to ${max}.`);
+      expect(firstText).toContain(`${large} 0`);
+      expect(firstText).toContain(`${large} ${max - 1}`);
       const last = await runToolContract(getVotesTool, { ...input, offset: max });
       expect(last.structuredContent).toMatchObject({
         effectiveLimit: max,
@@ -729,7 +747,7 @@ describe('chparl_get_votes', () => {
           : (output.members ?? []).map((member) => member.votingId);
       });
       expect(ids).toEqual(
-        Array.from({ length: max + 10 }, (_, i) => String(mode === 'votes' ? 600 - i : i + 1)),
+        Array.from({ length: max + 10 }, (_, i) => String(mode === 'votes' ? 2000 - i : i + 1)),
       );
     },
   );
@@ -985,7 +1003,8 @@ describe('chparl_get_votes', () => {
     { mode: 'members', voteId: '2147483648' },
     { mode: 'members', voteId: '0' },
     { businessId: '20991234', limit: 0 },
-    { businessId: '20991234', limit: 10_001 },
+    { businessId: '20991234', limit: -1 },
+    { businessId: '20991234', limit: 1.5 },
     { businessId: '20991234', offset: -1 },
     { businessId: '20991234', offset: Number.MAX_SAFE_INTEGER + 1 },
     { sessionId: '2147483648' },
@@ -1084,8 +1103,58 @@ describe('chparl_get_votes', () => {
     });
     expect(result.structuredContent).not.toHaveProperty('nextOffset');
     expect(textContent(result)).toContain('past the last matching vote');
-    expect(textContent(result)).toContain('clamped to 50');
+    expect(textContent(result)).toContain('clamped to 1000');
     expectVoteParity(result);
+  });
+
+  it('clamps 10001 and 1e20 on paged modes and enforces strict schema and pre-I/O rejection under CHPARL_CLAMP_LIMITS=false', async () => {
+    const limitSchema = () => inputSchemaProperties(getVotesTool.input).limit;
+
+    expect(limitSchema()).toMatchObject({ type: 'integer', minimum: 1 });
+    expect(limitSchema()).not.toHaveProperty('maximum');
+
+    members = [votingRow(1)];
+    for (const input of [
+      { mode: 'votes' as const, businessId: '20991234', limit: 10_001 },
+      { mode: 'votes' as const, businessId: '20991234', limit: 1e20 },
+      { mode: 'members' as const, voteId: '500', limit: 10_001 },
+      { mode: 'members' as const, voteId: '500', limit: 1e20 },
+    ]) {
+      const result = await runToolContract(getVotesTool, input);
+      expect(result.isError).not.toBe(true);
+      const expectedNotice = `Requested limit ${input.limit} was clamped to 1000.`;
+      expect(result.structuredContent).toMatchObject({
+        effectiveLimit: 1000,
+        notice: expectedNotice,
+      });
+      expect(textContent(result)).toContain(expectedNotice);
+    }
+
+    vi.stubEnv('CHPARL_CLAMP_LIMITS', 'false');
+    resetServerConfig();
+    expect(limitSchema()).toMatchObject({ type: 'integer', minimum: 1, maximum: 1000 });
+
+    const callsBefore = http.calls.length;
+    for (const input of [
+      { mode: 'votes' as const, businessId: '99999999', limit: 1001 },
+      { mode: 'members' as const, voteId: '999999', limit: 1001 },
+    ]) {
+      const rejected = await runToolContract(getVotesTool, input);
+      expect(rejected.isError).toBe(true);
+      const err = validationErrorSurfaces(rejected);
+      expect(err.code).toBe(JsonRpcErrorCode.InvalidParams);
+      expect(err.message).toContain('1000');
+      expect(err.text).toContain('1000');
+    }
+    const groupsLimit = await runToolContract(getVotesTool, {
+      mode: 'groups',
+      voteId: '500',
+      limit: 20,
+    });
+    expect(groupsLimit.structuredContent).toMatchObject({
+      error: { data: { reason: 'incompatible_fields' } },
+    });
+    expect(http.calls).toHaveLength(callsBefore);
   });
 
   it('publishes short-number ambiguity and rate limiting with their declared recoveries', async () => {
@@ -1133,5 +1202,78 @@ describe('chparl_get_votes', () => {
     });
     expect(textContent(limited)).toContain('topic coverage');
     expect(JSON.stringify(limited)).not.toContain('private-stack');
+  });
+
+  it('explains malformed vote and business IDs without regex syntax and keeps JSON Schema patterns', async () => {
+    const cases = [
+      {
+        input: { businessId: '23-073' },
+        expected:
+          'Use an eight-digit business ID (such as 20230073) or a published short number (such as 23.073); use chparl_search_business to find one.',
+      },
+      {
+        input: { mode: 'groups', voteId: 'abc' },
+        expected: 'Use a positive numeric ID without leading zeros.',
+      },
+      {
+        input: { mode: 'members', personNumber: '01' },
+        expected: 'Use a positive numeric ID without leading zeros.',
+      },
+      {
+        input: { sessionId: 'S5202' },
+        expected: 'Use a positive numeric ID without leading zeros.',
+      },
+    ] as const;
+    for (const { input, expected } of cases) {
+      const result = await runToolContract(getVotesTool, input);
+      const surfaces = validationErrorSurfaces(result);
+      expect(surfaces.code).toBe(JsonRpcErrorCode.InvalidParams);
+      for (const surface of [surfaces.text, surfaces.message, surfaces.hint]) {
+        expect(surface).toContain(expected);
+        expect(surface).not.toContain('must match pattern');
+        expect(surface).not.toMatch(/\/\^/);
+      }
+    }
+    const properties = inputSchemaProperties(getVotesTool.input);
+    expect(properties.businessId?.pattern).toBe('^(?:[1-9]\\d{7}|\\d{2}\\.\\d{3,4})$');
+    for (const key of ['voteId', 'personNumber', 'sessionId']) {
+      expect(properties[key]?.pattern, key).toBe('^[1-9]\\d*$');
+    }
+    expect(http.calls).toHaveLength(0);
+  });
+
+  it('retains the limit clamp notice on missing business and missing voteId lookups', async () => {
+    http.reset();
+    http.route({ match: () => true, respond: Response.json({ d: null }) });
+    const missingBusiness = await runToolContract(getVotesTool, {
+      businessId: '20991234',
+      limit: 10_001,
+    });
+    expect(missingBusiness.isError).not.toBe(true);
+    expect(missingBusiness.structuredContent).toMatchObject({
+      found: false,
+      mode: 'votes',
+      effectiveFilters: { limit: 1000, offset: 0 },
+      notice: 'Requested limit 10001 was clamped to 1000.',
+    });
+    expect(textContent(missingBusiness)).toContain('Requested limit 10001 was clamped to 1000.');
+    expectVoteParity(missingBusiness);
+
+    http.reset();
+    http.route({ match: () => true, respond: Response.json({ d: null }) });
+    const missingVote = await runToolContract(getVotesTool, {
+      mode: 'members',
+      voteId: '500',
+      limit: 10_001,
+    });
+    expect(missingVote.isError).not.toBe(true);
+    expect(missingVote.structuredContent).toMatchObject({
+      found: false,
+      mode: 'members',
+      effectiveFilters: { limit: 1000, offset: 0 },
+      notice: 'Requested limit 10001 was clamped to 1000.',
+    });
+    expect(textContent(missingVote)).toContain('Requested limit 10001 was clamped to 1000.');
+    expectVoteParity(missingVote);
   });
 });

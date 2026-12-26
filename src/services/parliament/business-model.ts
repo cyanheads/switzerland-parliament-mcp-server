@@ -17,11 +17,14 @@ import {
 } from './normalization.js';
 import { odataEntityUrl } from './odata-client.js';
 
+const BUSINESS_IDENTIFIER_ERROR =
+  'Use an eight-digit business ID (such as 20230073) or a published short number (such as 23.073); use chparl_search_business to find one.';
+
 /** Canonical eight-digit business ID or an exact published short number; no century inference. */
 export const BusinessIdentifierSchema = z
   .string()
   .trim()
-  .regex(/^(?:[1-9]\d{7}|\d{2}\.\d{3,4})$/);
+  .regex(/^(?:[1-9]\d{7}|\d{2}\.\d{3,4})$/, { error: BUSINESS_IDENTIFIER_ERROR });
 
 /** Selectable original business text fields and their upstream property names. */
 export const BUSINESS_TEXT_FIELDS = {
@@ -280,7 +283,7 @@ export const BusinessSearchFiltersSchema = z
       .number()
       .int()
       .positive()
-      .max(100)
+      .max(1000)
       .describe('Effective role-candidate or business row limit.'),
     cursor: z.string().optional().describe('Validated cursor supplied for this page.'),
   })

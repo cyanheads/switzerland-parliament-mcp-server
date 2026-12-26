@@ -33,8 +33,8 @@ import {
 import { LanguageSchema, MetadataLanguageSchema } from '@/services/parliament/normalization.js';
 import { ProvenanceSchema, provenance } from '@/services/parliament/provenance.js';
 import { withWorkflow } from '@/services/parliament/workflow.js';
+import { PARLIAMENT_MAX_PAGE_SIZE, pageLimitSchema, resolvePageLimit } from '../page-limit.js';
 import {
-  clampNotice,
   completeResultBytes,
   fieldTrailer,
   formatParliamentResult,
@@ -71,7 +71,7 @@ const EffectiveFiltersSchema = z
       .number()
       .int()
       .positive()
-      .max(100)
+      .max(PARLIAMENT_MAX_PAGE_SIZE)
       .optional()
       .describe('Effective row limit, present only for relationships.'),
     offset: z
@@ -97,7 +97,7 @@ const EnrichmentSchema = z.object({
     .number()
     .int()
     .positive()
-    .max(100)
+    .max(PARLIAMENT_MAX_PAGE_SIZE)
     .optional()
     .describe('Effective relationship limit after clamping.'),
   totalCount: z
@@ -154,13 +154,9 @@ export const getBusinessTool = tool('chparl_get_business', {
       .describe(
         'Texts with one named field only. UTF-8 byte window, default 24000, clamped to 1000000. A chunk can end early after > or exceed the window to return one code point.',
       ),
-    limit: z
-      .number()
-      .int()
-      .min(1)
-      .max(10_000)
+    limit: pageLimitSchema()
       .optional()
-      .describe('Relationships only: requested page size, default 20, clamped to 100.'),
+      .describe('Relationships only: requested page size, default 20, clamped to 1000.'),
     offset: z
       .number()
       .int()
@@ -266,7 +262,9 @@ export const getBusinessTool = tool('chparl_get_business', {
       (!relationship && (input.limit !== undefined || input.offset !== undefined))
     )
       throw ctx.fail('incompatible_fields');
-    const requestedLimit = input.limit ?? 20;
+    const resolvedLimit = relationship
+      ? resolvePageLimit(ctx, 'chparl_get_business', input.limit, PARLIAMENT_MAX_PAGE_SIZE, 20)
+      : undefined;
     const range = wantsChunk
       ? {
           textOffset: input.textOffset ?? 0,
@@ -277,7 +275,7 @@ export const getBusinessTool = tool('chparl_get_business', {
       input.textLength !== undefined && input.textLength > MAX_TEXT_LENGTH
         ? `Requested textLength ${input.textLength} was clamped to ${MAX_TEXT_LENGTH}.`
         : undefined;
-    const paging = { limit: Math.min(requestedLimit, 100), offset: input.offset ?? 0 };
+    const paging = { limit: resolvedLimit?.limit ?? 20, offset: input.offset ?? 0 };
     const filters = EffectiveFiltersSchema.parse({
       businessId: input.businessId,
       language: input.language,
@@ -286,7 +284,11 @@ export const getBusinessTool = tool('chparl_get_business', {
       ...range,
       ...(relationship && paging),
     });
-    const enrichment = { effectiveFilters: filters, ...(clamped && { notice: clamped }) };
+    const initialNotice = joinNotices(clamped, resolvedLimit?.notice);
+    const enrichment = {
+      effectiveFilters: filters,
+      ...(initialNotice !== undefined && { notice: initialNotice }),
+    };
     return withWorkflow(ctx, async (workflow) => {
       const projection = relationship ? 'summary' : 'detail';
       const raw = await resolveBusiness(
@@ -364,7 +366,7 @@ export const getBusinessTool = tool('chparl_get_business', {
         roles: 'roles',
       }[input.section];
       const notice = joinNotices(
-        clampNotice(requestedLimit, paging.limit),
+        resolvedLimit?.notice,
         result.items.length === 0 &&
           (isPastEnd(result.totalCount, paging.offset)
             ? `This offset is past the last relationship record. Call chparl_get_business with businessId:${business.businessId}, section:${input.section}, language:${input.language}, offset:0.`

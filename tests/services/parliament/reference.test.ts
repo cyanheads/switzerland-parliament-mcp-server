@@ -70,6 +70,25 @@ describe('Parliament reference data', () => {
       'transcript',
       'vote',
     ]);
+    const councilIdentifier = identifiers.page.items.find((item) => item.id === 'council');
+    for (const token of [
+      'N',
+      'NR',
+      'CN',
+      'S',
+      'SR',
+      'CE',
+      'CS',
+      'Nationalrat',
+      'Conseil national',
+      'Consiglio nazionale',
+      'Ständerat',
+      'Staenderat',
+      'Conseil des États',
+      'Consiglio degli Stati',
+    ]) {
+      expect(councilIdentifier?.description).toContain(token);
+    }
     const coverage = await list('coverage');
     expect(coverage.page.items.find((item) => item.id === 'bulletin')?.description).toContain(
       '1999 winter session',

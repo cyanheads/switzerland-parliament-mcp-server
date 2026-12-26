@@ -41,11 +41,19 @@ const councilOfStates = councilSpellingPattern([
 ]);
 const nationalCouncilPattern = new RegExp(`^(?:${nationalCouncil})$`);
 
+const COUNCIL_INPUT_ERROR =
+  'Use N (Nationalrat) or S (Ständerat); NR, CN, SR, CE, CS and the German, French, and Italian council names are also accepted.';
+
+const AS_OF_INPUT_ERROR =
+  'Use YYYY-MM-DD, or a date-time as this server returns one (such as 2014-03-03T00:00:00.000), without Z.';
+
 /** Supported council names and abbreviations, canonicalized only on caller input. */
 export const MemberCouncilInputSchema = optionalString(
   z
     .string()
-    .regex(new RegExp(`^(?:${nationalCouncil}|${councilOfStates})$`))
+    .regex(new RegExp(`^(?:${nationalCouncil}|${councilOfStates})$`), {
+      error: COUNCIL_INPUT_ERROR,
+    })
     .transform((value) => (nationalCouncilPattern.test(value) ? 'N' : 'S')),
 );
 
@@ -60,10 +68,10 @@ export const MembershipSchema = z.enum(['current', 'former', 'all']);
  */
 export const AsOfInputSchema = z
   .string()
-  .max(29, { abort: true })
+  .max(29, { abort: true, error: AS_OF_INPUT_ERROR })
   .regex(
     /^\d{4}-\d{2}-\d{2}(?:T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,3})?(?:[+-](?:[01]\d|2[0-3]):[0-5]\d)?)?$/,
-    { abort: true },
+    { abort: true, error: AS_OF_INPUT_ERROR },
   )
   .refine((value) => IsoDaySchema.safeParse(value.slice(0, 10)).success, 'Not a calendar day.');
 
@@ -247,7 +255,7 @@ export const MemberSearchFiltersSchema = z.object({
     .number()
     .int()
     .positive()
-    .max(100)
+    .max(1000)
     .describe('Effective requested record count after clamping.'),
   offset: z.number().int().nonnegative().describe('Effective starting record offset.'),
 });
@@ -261,7 +269,7 @@ export const MemberProfileFiltersSchema = z.object({
     .number()
     .int()
     .positive()
-    .max(100)
+    .max(1000)
     .optional()
     .describe('Effective relationship page size; absent for overview.'),
   offset: z

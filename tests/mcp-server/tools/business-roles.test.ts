@@ -5,19 +5,25 @@
 
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { resetServerConfig } from '@/config/server-config.js';
 import { getBusinessTool } from '@/mcp-server/tools/definitions/get-business.tool.js';
 import { businessRow, expectBusinessParity } from '../../helpers/business.js';
-import { parliamentHttp, textContent } from '../../helpers/parliament.js';
+import { parliamentHttp, textContent, validationErrorSurfaces } from '../../helpers/parliament.js';
 
 let http: ReturnType<typeof parliamentHttp>;
 beforeEach(() => {
+  resetServerConfig();
   http = parliamentHttp(() => {
     throw new Error('Unexpected Parliament request.');
   });
   http.reset();
 });
-afterEach(() => http.restore());
+afterEach(() => {
+  http.restore();
+  vi.unstubAllEnvs();
+  resetServerConfig();
+});
 
 const sampleGuid = '688f782e-4f68-47a4-88ae-afcf0103bfbe';
 const businessId = '20991234';
@@ -242,7 +248,7 @@ describe('business roles', () => {
               d: { results: rows.slice(0, 60), __count: '100', __next: request.href },
             });
           }
-          expect(request.searchParams.get('$top')).toBe('40');
+          expect(request.searchParams.get('$top')).toBe('940');
           return Response.json({ d: { results: rows.slice(60), __count: '100' } });
         }
         expect(request.search.length - 1).toBeLessThanOrEqual(2048);
@@ -264,13 +270,14 @@ describe('business roles', () => {
     const result = await runToolContract(getBusinessTool, {
       businessId,
       section: 'roles',
-      limit: 150,
+      limit: 10_001,
     });
     expect(result.structuredContent).toMatchObject({
       returnedCount: 100,
-      effectiveLimit: 100,
+      effectiveLimit: 1000,
       totalCount: 100,
       hasMore: false,
+      notice: 'Requested limit 10001 was clamped to 1000.',
     });
     expect(requests.map((ids) => ids.length)).toEqual([40, 40, 20]);
     expect(requests.flat()).toEqual(people);
@@ -280,8 +287,48 @@ describe('business roles', () => {
         .parse(result.structuredContent)
         .roles?.map((row) => row.memberGroupAtSubmission?.groupId),
     ).toEqual(Array.from({ length: 100 }, () => '2'));
-    expect(textContent(result)).toContain('clamped to 100');
+    expect(textContent(result)).toContain('Requested limit 10001 was clamped to 1000.');
     expectBusinessParity(result);
+  });
+
+  it('clamps 1e20 on roles and rejects over-cap limits pre-I/O when CHPARL_CLAMP_LIMITS=false', async () => {
+    http.route({
+      match: () => true,
+      respond: ({ url }) =>
+        Response.json({
+          d: new URL(url).pathname.includes('/Business(')
+            ? businessRow
+            : { results: [{ ...baseRole }], __count: '1' },
+        }),
+    });
+    const clamped = await runToolContract(getBusinessTool, {
+      businessId,
+      section: 'roles',
+      limit: 1e20,
+    });
+    expect(clamped.isError).not.toBe(true);
+    const expectedNotice = `Requested limit ${1e20} was clamped to 1000.`;
+    expect(clamped.structuredContent).toMatchObject({
+      effectiveLimit: 1000,
+      notice: expectedNotice,
+    });
+    expect(textContent(clamped)).toContain(expectedNotice);
+    expectBusinessParity(clamped);
+
+    vi.stubEnv('CHPARL_CLAMP_LIMITS', 'false');
+    resetServerConfig();
+    const callsBefore = http.calls.length;
+    const rejected = await runToolContract(getBusinessTool, {
+      businessId: '99999999',
+      section: 'roles',
+      limit: 1001,
+    });
+    expect(rejected.isError).toBe(true);
+    const err = validationErrorSurfaces(rejected);
+    expect(err.code).toBe(JsonRpcErrorCode.InvalidParams);
+    expect(err.message).toContain('1000');
+    expect(err.text).toContain('1000');
+    expect(http.calls).toHaveLength(callsBefore);
   });
 
   it.each([

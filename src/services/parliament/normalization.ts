@@ -29,22 +29,25 @@ export function optionalString<T extends z.ZodType<string>>(schema: T) {
 /** Calendar-valid ISO day; no timezone is inferred for a calendar date. */
 export const IsoDaySchema = z.iso.date();
 
+const POSITIVE_NUMERIC_ID_ERROR = 'Use a positive numeric ID without leading zeros.';
+const BULLETIN_SESSION_ID_ERROR = 'Use the published numeric session code, such as 5202 or 0061.';
+
 /** Positive signed Int32 identifier, retained as a decimal string. */
 export const Int32IdSchema = z
   .string()
-  .regex(/^[1-9]\d*$/, { abort: true })
+  .regex(/^[1-9]\d*$/, { abort: true, error: POSITIVE_NUMERIC_ID_ERROR })
   .refine((value) => BigInt(value) <= 2_147_483_647n, 'Identifier exceeds the signed Int32 range.');
 
 /** Bulletin IdSession preserves leading zeroes even though its numeric value fits an Int32. */
 export const BulletinSessionIdSchema = z
   .string()
-  .regex(/^0*[1-9]\d*$/, { abort: true })
+  .regex(/^0*[1-9]\d*$/, { abort: true, error: BULLETIN_SESSION_ID_ERROR })
   .refine((value) => BigInt(value) <= 2_147_483_647n, 'Session exceeds the signed Int32 range.');
 
 /** Positive signed Int64 identifier; never converted through JavaScript Number. */
 export const Int64IdSchema = z
   .string()
-  .regex(/^[1-9]\d*$/, { abort: true })
+  .regex(/^[1-9]\d*$/, { abort: true, error: POSITIVE_NUMERIC_ID_ERROR })
   .refine(
     (value) => BigInt(value) <= 9_223_372_036_854_775_807n,
     'Identifier exceeds the signed Int64 range.',

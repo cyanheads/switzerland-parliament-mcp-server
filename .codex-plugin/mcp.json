@@ -4,6 +4,7 @@
     "args": ["-y", "@cyanheads/switzerland-parliament-mcp-server"],
     "env": {
       "MCP_TRANSPORT_TYPE": "stdio"
-    }
+    },
+    "env_vars": ["CHPARL_CLAMP_LIMITS"]
   }
 }

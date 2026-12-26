@@ -22,11 +22,12 @@ import {
 import { ProvenanceSchema, provenance } from '@/services/parliament/provenance.js';
 import { withWorkflow } from '@/services/parliament/workflow.js';
 import {
-  clampNotice,
-  fieldTrailer,
-  formatParliamentResult,
-  joinNotices,
-} from '../parliament-format.js';
+  HYDRATED_BUSINESS_MAX_PAGE_SIZE,
+  PARLIAMENT_MAX_PAGE_SIZE,
+  pageLimitSchema,
+  resolvePageLimit,
+} from '../page-limit.js';
+import { fieldTrailer, formatParliamentResult, joinNotices } from '../parliament-format.js';
 
 const EnrichmentSchema = z.object({
   effectiveFilters: BusinessSearchFiltersSchema,
@@ -35,7 +36,7 @@ const EnrichmentSchema = z.object({
     .number()
     .int()
     .positive()
-    .max(100)
+    .max(PARLIAMENT_MAX_PAGE_SIZE)
     .describe('Effective business or role-candidate limit after clamping.'),
   totalCount: z
     .number()
@@ -102,14 +103,10 @@ export const searchBusinessTool = tool('chparl_search_business', {
     submittedTo: optionalString(IsoDaySchema).describe(
       'Inclusive submission-date upper bound, YYYY-MM-DD.',
     ),
-    limit: z
-      .number()
-      .int()
-      .min(1)
-      .max(10_000)
+    limit: pageLimitSchema()
       .default(20)
       .describe(
-        'Page request, default 20; clamped to 100. Committee pages, and personNumber pages without role, count candidate roles and return each business once, so they may hold fewer businesses. Author pages hold fewer, or none, when the search reaches its time limit first.',
+        'Page request, default 20; clamped to 1000, or 100 when author, committeeId, or personNumber is set. Committee pages, and personNumber pages without role, count candidate roles and return each business once, so they may hold fewer businesses. Author pages hold fewer, or none, when the search reaches its time limit first.',
       ),
     cursor: optionalString(z.string()).describe(
       'Opaque nextCursor from a previous call with identical filters; omit to start.',
@@ -192,9 +189,16 @@ export const searchBusinessTool = tool('chparl_search_business', {
           : undefined;
       if (days === undefined || days > 366) throw ctx.fail('tag_scope_required');
     }
+    const cap =
+      input.author !== undefined ||
+      input.committeeId !== undefined ||
+      input.personNumber !== undefined
+        ? HYDRATED_BUSINESS_MAX_PAGE_SIZE
+        : PARLIAMENT_MAX_PAGE_SIZE;
+    const pageLimit = resolvePageLimit(ctx, 'chparl_search_business', input.limit, cap, 20);
     const filters = BusinessSearchFiltersSchema.parse({
       ...input,
-      limit: Math.min(input.limit, 100),
+      limit: pageLimit.limit,
     });
     return withWorkflow(ctx, async (workflow) => {
       const result = await searchBusiness(filters, workflow);
@@ -206,7 +210,7 @@ export const searchBusinessTool = tool('chparl_search_business', {
           ? createBusinessCursor(filters, resumeBelow)
           : undefined;
       const notice = joinNotices(
-        clampNotice(input.limit, filters.limit),
+        pageLimit.notice,
         filters.committeeId !== undefined &&
           'Committee pages examine at most the effective limit of role candidates and return each business once. Pages can be short; a distinct business total is unavailable.',
         filters.personNumber !== undefined &&

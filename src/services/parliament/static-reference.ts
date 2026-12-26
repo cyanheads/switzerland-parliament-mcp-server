@@ -28,7 +28,7 @@ const identifiers: readonly ReferenceItem[] = [
     id: 'council',
     label: 'Council selectors',
     description:
-      'Server explanation: tool council selectors are N or S, or the exact Nationalrat / Conseil national / Consiglio nazionale and Ständerat / Conseil des États (also unaccented, as the source publishes it) / Consiglio degli Stati aliases. Numeric council dictionary keys are separate source values.',
+      'Server explanation: tool council selectors are N (NR, CN) or S (SR, CE, CS), or the exact Nationalrat / Conseil national / Consiglio nazionale and Ständerat (Staenderat) / Conseil des États (also unaccented, as the source publishes it) / Consiglio degli Stati aliases. Numeric council dictionary keys are separate source values.',
   },
   {
     id: 'dates',
