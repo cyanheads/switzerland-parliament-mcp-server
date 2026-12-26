@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.2.5](changelog/0.2.x/0.2.5.md) — 2026-12-25
+
+Raise per-call page caps up to 1,000 rows with default-on clamping and CHPARL_CLAMP_LIMITS opt-out, and replace raw regex validation errors with plain-language format guidance.
+
 ## [0.2.4](changelog/0.2.x/0.2.4.md) — 2026-12-13
 
 Read large business texts in UTF-8 chunks, follow committee and referendum links by bill, and filter roll calls by group and decision.
