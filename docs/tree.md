@@ -1,6 +1,6 @@
 # switzerland-parliament-mcp-server - Directory Structure
 
-Generated on: 2026-12-26 00:04:00
+Generated on: 2026-12-28 22:54:32
 
 ```text
 switzerland-parliament-mcp-server/
@@ -133,7 +133,6 @@ switzerland-parliament-mcp-server/
 │   ├── lint-mcp.ts
 │   ├── lint-packaging.ts
 │   ├── list-skills.ts
-│   ├── prune-musl-packages.ts
 │   ├── release-github.ts
 │   └── tree.ts
 ├── skills/

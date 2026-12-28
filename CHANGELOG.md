@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.2.6](changelog/0.2.x/0.2.6.md) — 2026-12-28
+
+Treat empty-string defaulted selectors as omitted, restore numeric Retry-After handling in ODataClient retries and cooldowns, and adopt `@cyanheads/mcp-ts-core` 0.13.29 with Bun 1.5.0.
+
 ## [0.2.5](changelog/0.2.x/0.2.5.md) — 2026-12-25
 
 Raise per-call page caps up to 1,000 rows with default-on clamping and CHPARL_CLAMP_LIMITS opt-out, and replace raw regex validation errors with plain-language format guidance.
