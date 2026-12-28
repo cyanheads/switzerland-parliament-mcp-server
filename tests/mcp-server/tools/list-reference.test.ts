@@ -758,7 +758,7 @@ describe('chparl_list_reference', () => {
         code: JsonRpcErrorCode.RateLimited,
         data: {
           reason: 'upstream_rate_limited',
-          retryAfter: '999',
+          retryAfter: 999,
           recovery: { hint: expect.stringContaining('topic coverage') },
         },
       },
@@ -782,5 +782,32 @@ describe('chparl_list_reference', () => {
     });
     expect(textContent(result)).toContain('Stop Parliament research.');
     expect(http.calls).toHaveLength(0);
+  });
+
+  it('rejects a blank or whitespace required topic before HTTP and preserves topic choices', async () => {
+    http.reset();
+    for (const topic of ['', ' ']) {
+      const rejected = await runToolContract(listReferenceTool, { topic: topic as never });
+      expect(rejected.structuredContent).toMatchObject({
+        error: { code: JsonRpcErrorCode.InvalidParams },
+      });
+    }
+    expect(http.calls).toHaveLength(0);
+    expect(inputSchemaProperties(listReferenceTool.input).topic).toMatchObject({
+      enum: [
+        'identifiers',
+        'coverage',
+        'languages',
+        'business_types',
+        'tags',
+        'statuses',
+        'councils',
+        'cantons',
+        'parties',
+        'groups',
+        'committees',
+        'sessions',
+      ],
+    });
   });
 });

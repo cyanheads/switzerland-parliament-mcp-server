@@ -167,17 +167,13 @@ function isRateLimit(error: unknown): error is McpError {
   return error instanceof McpError && error.data?.status === 429;
 }
 
+function validRetryAfterSeconds(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+
 function observeRateLimit(error: McpError): void {
-  const header = error.data?.retryAfter;
-  let delayMs = MAX_RETRY_DELAY_MS;
-  if (typeof header === 'string') {
-    if (/^\d+$/.test(header)) {
-      delayMs = Number(header) * 1_000;
-    } else if (/^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)/i.test(header)) {
-      const dateMs = Date.parse(header);
-      if (Number.isFinite(dateMs)) delayMs = Math.max(0, dateMs - Date.now());
-    }
-  }
+  const seconds = validRetryAfterSeconds(error.data?.retryAfter);
+  const delayMs = seconds !== undefined ? seconds * 1_000 : MAX_RETRY_DELAY_MS;
   optionalCooldownUntil = Math.max(
     optionalCooldownUntil,
     performance.now() + Math.min(delayMs, MAX_OPTIONAL_COOLDOWN_MS),
@@ -308,6 +304,7 @@ function safeHttpFailure(error: unknown, entity: ParliamentEntity): unknown {
             : status >= 500
               ? JsonRpcErrorCode.ServiceUnavailable
               : JsonRpcErrorCode.InternalError;
+    const retryAfter = validRetryAfterSeconds(error.data?.retryAfter);
     return new McpError(
       code,
       `Parliament ${entity} request failed with HTTP ${status}.`,
@@ -316,7 +313,7 @@ function safeHttpFailure(error: unknown, entity: ParliamentEntity): unknown {
         endpoint: entity,
         retryable: RETRY_STATUSES.has(status),
         ...(status === 429 && { reason: 'upstream_rate_limited' }),
-        ...(typeof error.data?.retryAfter === 'string' && { retryAfter: error.data.retryAfter }),
+        ...(retryAfter !== undefined && { retryAfter }),
       },
       { cause: error },
     );

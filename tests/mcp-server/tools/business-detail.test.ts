@@ -2190,12 +2190,14 @@ describe('chparl_get_business', () => {
         code: JsonRpcErrorCode.RateLimited,
         data: {
           reason: 'upstream_rate_limited',
+          retryAfter: 999,
           recovery: { hint: expect.stringContaining('topic coverage') },
         },
       },
     });
     expect(textContent(result)).toContain('topic coverage');
     expect(JSON.stringify(result)).not.toContain('private-stack');
+    expect(http.calls).toHaveLength(1);
   });
 
   it('returns a relationship row over 24000 bytes whole on a limit:1 page without a size notice', async () => {
@@ -2332,5 +2334,56 @@ describe('chparl_get_business', () => {
     });
     expect(textContent(result)).toContain('Stop business retrieval.');
     expect(http.calls).toHaveLength(0);
+  });
+
+  it('treats blank section as omitted while rejecting whitespace, unknown sections, and blank businessId', async () => {
+    serveBusiness(businessRow);
+    const omitted = await runToolContract(getBusinessTool, { businessId: '20991234' });
+    const blank = await runToolContract(getBusinessTool, {
+      businessId: '20991234',
+      section: '' as never,
+    });
+    expect(blank.isError).not.toBe(true);
+    expect(blank.structuredContent).toMatchObject({
+      found: true,
+      section: 'overview',
+      effectiveFilters: { businessId: '20991234', language: 'de', section: 'overview' },
+      business: { businessId: '20991234' },
+    });
+    const stripTimestamps = (result: typeof omitted) => ({
+      ...(result.structuredContent as Record<string, unknown>),
+      provenance: undefined,
+    });
+    expect(stripTimestamps(blank)).toEqual(stripTimestamps(omitted));
+    expectBusinessParity(blank);
+
+    http.reset();
+    for (const input of [
+      { businessId: '20991234', section: ' ' },
+      { businessId: '20991234', section: 'unknown' },
+      { businessId: '' },
+    ]) {
+      const rejected = await runToolContract(getBusinessTool, input as never);
+      expect(rejected.structuredContent).toMatchObject({
+        error: { code: JsonRpcErrorCode.InvalidParams },
+      });
+    }
+    expect(http.calls).toHaveLength(0);
+    expect(inputSchemaProperties(getBusinessTool.input).section).toMatchObject({
+      default: 'overview',
+      enum: [
+        'overview',
+        'texts',
+        'status_history',
+        'bills',
+        'bill_links',
+        'related_business',
+        'preconsultations',
+        'subjects',
+        'resolutions',
+        'publications',
+        'roles',
+      ],
+    });
   });
 });

@@ -745,4 +745,115 @@ describe('OData failures and resilience', () => {
     });
     expect(http.calls).toHaveLength(1);
   });
+
+  it.each([
+    { header: '999', expected: 999 },
+    { header: '3', expected: 3 },
+  ])(
+    'fails fast on HTTP 429 with Retry-After: $header past the retry cap and keeps numeric retryAfter',
+    async ({ header, expected }) => {
+      vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+      respond(() => new Response('', { status: 429, headers: { 'Retry-After': header } }));
+      const error = await collection().catch((caught: unknown) => caught);
+      expect(error).toMatchObject({
+        code: JsonRpcErrorCode.RateLimited,
+        data: {
+          status: 429,
+          endpoint: 'Session',
+          retryable: true,
+          reason: 'upstream_rate_limited',
+          retryAfter: expected,
+        },
+      });
+      expect(typeof (error as McpError).data?.retryAfter).toBe('number');
+      expect(http.calls).toHaveLength(1);
+    },
+  );
+
+  it('waits out a Retry-After within the retry cap before retrying once', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    respond(() =>
+      http.calls.length === 1
+        ? new Response('', { status: 429, headers: { 'Retry-After': '1' } })
+        : Response.json({ d: [{ ID: 1 }] }),
+    );
+    const pending = collection();
+    await vi.advanceTimersByTimeAsync(999);
+    expect(http.calls).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(pending).resolves.toMatchObject({ page: { items: [{ ID: 1 }], hasMore: false } });
+    expect(http.calls).toHaveLength(2);
+  });
+
+  it('bounds optional-read cooldown from numeric Retry-After (0, missing fallback, and 10 s cap)', async () => {
+    // Advance fake performance past any cooldown set by earlier 429 tests in this file.
+    const priorNow = Math.ceil(performance.now());
+    vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+    vi.advanceTimersByTime(priorNow + 10_001);
+    const optionalCollection = () =>
+      withWorkflow(createMockContext(), (workflow) =>
+        new ODataClient({ shedDuringRateLimit: true }).collection(
+          query,
+          row,
+          { limit: 1, offset: 0 },
+          workflow,
+        ),
+      );
+
+    // Retry-After: 0 sets a 0 ms cooldown, so the next optional read dispatches immediately.
+    respond(() =>
+      http.calls.length === 1
+        ? new Response('', { status: 429, headers: { 'Retry-After': '0' } })
+        : Response.json({ d: [{ ID: 1 }] }),
+    );
+    await expect(optionalCollection()).rejects.toMatchObject({
+      code: JsonRpcErrorCode.RateLimited,
+      data: { reason: 'upstream_rate_limited', retryAfter: 0 },
+    });
+    expect(http.calls).toHaveLength(1);
+    await expect(optionalCollection()).resolves.toMatchObject({ items: [{ ID: 1 }] });
+    expect(http.calls).toHaveLength(2);
+
+    // Absent Retry-After falls back to the 2-second default cooldown.
+    respond(() =>
+      http.calls.length === 1
+        ? new Response('', { status: 429 })
+        : Response.json({ d: [{ ID: 2 }] }),
+    );
+    await expect(optionalCollection()).rejects.toMatchObject({
+      code: JsonRpcErrorCode.RateLimited,
+      data: { reason: 'upstream_rate_limited' },
+    });
+    expect(http.calls).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1_999);
+    await expect(optionalCollection()).rejects.toMatchObject({
+      code: JsonRpcErrorCode.RateLimited,
+      data: { reason: 'optional_lookup_rate_limit_cooldown' },
+    });
+    expect(http.calls).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(optionalCollection()).resolves.toMatchObject({ items: [{ ID: 2 }] });
+    expect(http.calls).toHaveLength(2);
+
+    // Retry-After above 10 seconds caps the optional cooldown at 10 seconds.
+    respond(() =>
+      http.calls.length === 1
+        ? new Response('', { status: 429, headers: { 'Retry-After': '999' } })
+        : Response.json({ d: [{ ID: 3 }] }),
+    );
+    await expect(optionalCollection()).rejects.toMatchObject({
+      code: JsonRpcErrorCode.RateLimited,
+      data: { reason: 'upstream_rate_limited', retryAfter: 999 },
+    });
+    expect(http.calls).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(9_999);
+    await expect(optionalCollection()).rejects.toMatchObject({
+      code: JsonRpcErrorCode.RateLimited,
+      data: { reason: 'optional_lookup_rate_limit_cooldown' },
+    });
+    expect(http.calls).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(optionalCollection()).resolves.toMatchObject({ items: [{ ID: 3 }] });
+    expect(http.calls).toHaveLength(2);
+  });
 });

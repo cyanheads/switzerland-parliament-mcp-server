@@ -819,13 +819,14 @@ describe('chparl_search_transcripts', () => {
         code: JsonRpcErrorCode.RateLimited,
         data: {
           reason: 'upstream_rate_limited',
-          retryAfter: '999',
+          retryAfter: 999,
           recovery: { hint: expect.stringContaining('topic coverage') },
         },
       },
     });
     expect(textContent(limited)).toContain('topic coverage');
     expect(JSON.stringify(limited)).not.toContain('dotnet-private');
+    expect(http.calls).toHaveLength(1);
   });
 });
 

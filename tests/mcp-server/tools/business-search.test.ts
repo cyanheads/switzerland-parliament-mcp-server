@@ -1001,13 +1001,14 @@ describe('chparl_search_business', () => {
           code: JsonRpcErrorCode.RateLimited,
           data: {
             reason: 'upstream_rate_limited',
-            retryAfter: '999',
+            retryAfter: 999,
             recovery: { hint: expect.stringContaining('topic coverage') },
           },
         },
       });
       expect(textContent(result)).toContain('topic coverage');
       expect(JSON.stringify(result)).not.toContain('private-stack');
+      expect(http.calls).toHaveLength(1);
     },
   );
 

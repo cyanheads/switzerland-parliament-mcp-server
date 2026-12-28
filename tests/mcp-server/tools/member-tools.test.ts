@@ -1680,7 +1680,7 @@ describe('member tool failure contracts', () => {
           code: JsonRpcErrorCode.RateLimited,
           data: {
             reason: 'upstream_rate_limited',
-            retryAfter: '999',
+            retryAfter: 999,
             recovery: { hint: expect.stringContaining('topic coverage') },
           },
         },
@@ -1865,5 +1865,64 @@ describe('member tool failure contracts', () => {
       notice: 'Requested limit 10001 was clamped to 1000.',
     });
     expect(textContent(missing)).toContain('Requested limit 10001 was clamped to 1000.');
+  });
+
+  it('treats blank section and membership as omitted while rejecting whitespace, unknown values, and blank personNumber', async () => {
+    serveRows([memberRow()]);
+    const omittedMember = await runToolContract(getMemberTool, { personNumber: '91' });
+    const blankMember = await runToolContract(getMemberTool, {
+      personNumber: '91',
+      section: '' as never,
+    });
+    expect(blankMember.isError).not.toBe(true);
+    expect(blankMember.structuredContent).toMatchObject({
+      found: true,
+      section: 'overview',
+      effectiveFilters: { personNumber: '91', language: 'de', section: 'overview' },
+    });
+    const stripProvenance = (result: typeof omittedMember) => ({
+      ...(result.structuredContent as Record<string, unknown>),
+      provenance: undefined,
+    });
+    expect(stripProvenance(blankMember)).toEqual(stripProvenance(omittedMember));
+
+    const omittedSearch = await runToolContract(searchMembersTool, { query: 'Hegglin' });
+    const blankSearch = await runToolContract(searchMembersTool, {
+      query: 'Hegglin',
+      membership: '' as never,
+    });
+    expect(blankSearch.isError).not.toBe(true);
+    expect(blankSearch.structuredContent).toMatchObject({
+      effectiveFilters: {
+        language: 'de',
+        query: 'Hegglin',
+        membership: 'current',
+        limit: 20,
+        offset: 0,
+      },
+    });
+    expect(stripProvenance(blankSearch)).toEqual(stripProvenance(omittedSearch));
+
+    http.reset();
+    for (const call of [
+      runToolContract(getMemberTool, { personNumber: '91', section: ' ' as never }),
+      runToolContract(getMemberTool, { personNumber: '91', section: 'unknown' as never }),
+      runToolContract(getMemberTool, { personNumber: '' }),
+      runToolContract(searchMembersTool, { query: 'Hegglin', membership: ' ' as never }),
+      runToolContract(searchMembersTool, { query: 'Hegglin', membership: 'active' as never }),
+    ]) {
+      expect((await call).structuredContent).toMatchObject({
+        error: { code: JsonRpcErrorCode.InvalidParams },
+      });
+    }
+    expect(http.calls).toHaveLength(0);
+    expect(inputSchemaProperties(getMemberTool.input).section).toMatchObject({
+      default: 'overview',
+      enum: ['overview', 'council_terms', 'committees', 'committee_history', 'interests'],
+    });
+    expect(inputSchemaProperties(searchMembersTool.input).membership).toMatchObject({
+      default: 'current',
+      enum: ['current', 'former', 'all'],
+    });
   });
 });

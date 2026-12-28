@@ -1195,13 +1195,14 @@ describe('chparl_get_votes', () => {
         code: JsonRpcErrorCode.RateLimited,
         data: {
           reason: 'upstream_rate_limited',
-          retryAfter: '999',
+          retryAfter: 999,
           recovery: { hint: expect.stringContaining('topic coverage') },
         },
       },
     });
     expect(textContent(limited)).toContain('topic coverage');
     expect(JSON.stringify(limited)).not.toContain('private-stack');
+    expect(http.calls).toHaveLength(1);
   });
 
   it('explains malformed vote and business IDs without regex syntax and keeps JSON Schema patterns', async () => {
@@ -1275,5 +1276,59 @@ describe('chparl_get_votes', () => {
     });
     expect(textContent(missingVote)).toContain('Requested limit 10001 was clamped to 1000.');
     expectVoteParity(missingVote);
+  });
+
+  it('treats blank mode as omitted while rejecting whitespace and unknown modes', async () => {
+    http.reset();
+    http.route({
+      match: () => true,
+      respond: (request) => {
+        const path = new URL(request.url).pathname;
+        if (path.startsWith('/odata.svc/Business('))
+          return Response.json({
+            d: { ID: 20991234, Language: 'DE', BusinessShortNumber: '99.1234' },
+          });
+        return Response.json({ d: { results: [], __count: '0' } });
+      },
+    });
+    const omitted = await runToolContract(getVotesTool, { businessId: '20991234' });
+    const blank = await runToolContract(getVotesTool, {
+      businessId: '20991234',
+      mode: '' as never,
+    });
+    expect(blank.isError).not.toBe(true);
+    expect(blank.structuredContent).toMatchObject({
+      found: true,
+      mode: 'votes',
+      effectiveFilters: {
+        mode: 'votes',
+        language: 'de',
+        businessId: '20991234',
+        limit: 10,
+        offset: 0,
+      },
+    });
+    const stripProvenance = (result: typeof omitted) => ({
+      ...(result.structuredContent as Record<string, unknown>),
+      provenance: undefined,
+    });
+    expect(stripProvenance(blank)).toEqual(stripProvenance(omitted));
+    expectVoteParity(blank);
+
+    http.reset();
+    for (const input of [
+      { businessId: '20991234', mode: ' ' },
+      { businessId: '20991234', mode: 'unknown' },
+    ]) {
+      const rejected = await runToolContract(getVotesTool, input as never);
+      expect(rejected.structuredContent).toMatchObject({
+        error: { code: JsonRpcErrorCode.InvalidParams },
+      });
+    }
+    expect(http.calls).toHaveLength(0);
+    expect(inputSchemaProperties(getVotesTool.input).mode).toMatchObject({
+      default: 'votes',
+      enum: ['votes', 'members', 'groups'],
+    });
   });
 });
